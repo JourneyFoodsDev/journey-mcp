@@ -5,7 +5,7 @@ import { DEFAULT_PRICE_API_BASE_URL } from '../src/config.js';
 describe('hosted worker', () => {
   it('serves the public root and requires an API key on /mcp', async () => {
     const root = await worker.fetch(new Request('https://mcp.journeyfoods.io/'), {});
-    expect(await root.json()).toMatchObject({ name: 'Journey AI', mcp: 'https://mcp.journeyfoods.io/mcp', auth: ['api_key'] });
+    expect(await root.json()).toMatchObject({ name: 'Journey', mcp: 'https://mcp.journeyfoods.io/mcp', auth: ['api_key'] });
     const denied = await worker.fetch(new Request('https://mcp.journeyfoods.io/mcp', { method: 'POST', body: '{}' }), {});
     expect(denied.status).toBe(401);
     expect(denied.headers.get('www-authenticate')).toContain('price.journeyfoods.io');
@@ -76,7 +76,7 @@ describe('hosted worker', () => {
     expect(missing.status).toBe(404);
     const root = await worker.fetch(new Request('https://mcp.journeyfoods.io/'), {});
     const body = await root.json() as { name?: string };
-    expect(body.name).toBe('Journey AI');
+    expect(body.name).toBe('Journey');
     expect(JSON.stringify(body)).not.toMatch(/price|index|supplier/i);
   });
 });
