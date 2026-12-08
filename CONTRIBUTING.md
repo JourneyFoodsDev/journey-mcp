@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for your interest in Journey AI.
+Thank you for your interest in Journey Foods.
 
 - Open an issue to discuss a bug or an idea before you send a large pull request.
 - `npm install && npm test`: tests run against mock data only and need no keys or network.

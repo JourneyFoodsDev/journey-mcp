@@ -1,12 +1,25 @@
-# Journey AI MCP Server: food and CPG supplier, ingredient and commodity price data for AI agents
+# Journey MCP server: food and CPG supplier, ingredient and commodity price data for AI agents
 
-**Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity reference prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
+The **Journey** MCP server is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity reference prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
 
 - Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP)
 - Local package: `npx -y @journeyfoods/mcp` (stdio)
 - Docs: [docs.journeyfoods.io](https://docs.journeyfoods.io) · Website: [journeyfoods.io](https://journeyfoods.io)
 
-Every tool is read-only. Journey AI never creates, changes or deletes data.
+Every tool is read-only. The server never creates, changes or deletes data.
+
+## Authentication
+
+The hosted server at `https://mcp.journeyfoods.io/mcp` accepts either credential. A `/mcp` request with neither is rejected with 401.
+
+- **OAuth 2.1.** Protected-resource metadata: [`https://mcp.journeyfoods.io/.well-known/oauth-protected-resource/mcp`](https://mcp.journeyfoods.io/.well-known/oauth-protected-resource/mcp). Authorization-server metadata: [`https://mcp.journeyfoods.io/.well-known/oauth-authorization-server`](https://mcp.journeyfoods.io/.well-known/oauth-authorization-server). Send the access token as `Authorization: Bearer`. An invalid bearer token is rejected.
+- **API key.** Send a Journey API key in the `x-api-key` header. The hosted server requires that header when the request has no bearer token, and it rejects a blank value.
+
+`GET /` on the hosted server returns the server name, the MCP URL, both `api_key` and `oauth`, and those metadata URLs. `initialize` returns the server title and instructions.
+
+In this package, `npx -y @journeyfoods/mcp --http` (`src/http.ts`) verifies a bearer token when `OAUTH_JWKS_URL` or `OAUTH_INTROSPECTION_URL` is set (audience is this server; the default scope is `journey:read`). It accepts `x-api-key` in either case, and it serves protected-resource metadata at `/.well-known/oauth-protected-resource`. Login, `/authorize`, and `/token` are not part of this package; the hosted metadata above is what clients use to sign in. Stdio uses `JOURNEY_PRICE_API_KEY` and `JOURNEY_API_KEY` from the environment.
+
+The Worker in `worker/index.ts` answers `GET /` with the server name, the MCP URL, `auth: ["api_key"]`, and the docs link. It requires a non-empty `x-api-key` on `/mcp`.
 
 ## Get an API key
 
@@ -17,7 +30,7 @@ Get a free trial key at [price.journeyfoods.io](https://price.journeyfoods.io). 
 You can use the hosted server (nothing to install) or run the package locally with `npx`. Ready-made configs are in [`examples/`](examples).
 
 ### Claude (claude.ai and Claude Desktop)
-- **Hosted:** Settings → Connectors → Add custom connector. Use the URL `https://mcp.journeyfoods.io/mcp` and send your key in the `x-api-key` header.
+- **Hosted:** Settings → Connectors → Add custom connector. Use the URL `https://mcp.journeyfoods.io/mcp`. Sign in with OAuth 2.1, or send your key in the `x-api-key` header. See [Authentication](#authentication).
 - **Local (Claude Desktop):** add [`examples/claude-desktop.json`](examples/claude-desktop.json) to `claude_desktop_config.json`, then restart Claude. That block sets `JOURNEY_PRICE_API_KEY` (price tools; base `https://price.journeyfoods.io`). Add `JOURNEY_API_KEY` from [dev.journeyfoods.io](https://dev.journeyfoods.io) in the same `env` object for ingredient tools (base `https://devapi.journeyfoods.io`). Supplier tools use the hosted server unless you set `JOURNEY_SUPPLIER_API_BASE_URL`.
 
 ### Claude Code
@@ -26,7 +39,7 @@ claude mcp add --transport http journey https://mcp.journeyfoods.io/mcp --header
 ```
 
 ### ChatGPT
-ChatGPT connectors need OAuth sign-in, which is coming soon on the hosted server, along with a ChatGPT directory listing. Until then, use Journey AI from any of the clients below.
+Add the hosted server `https://mcp.journeyfoods.io/mcp`. ChatGPT signs in with OAuth 2.1. Discovery is the protected-resource and authorization-server metadata linked in [Authentication](#authentication). A Journey API key in the `x-api-key` header is also accepted.
 
 ### Cursor
 Add [`examples/cursor-mcp.json`](examples/cursor-mcp.json) to `.cursor/mcp.json` (hosted). For local use, use the `npx` block from the Claude Desktop example.

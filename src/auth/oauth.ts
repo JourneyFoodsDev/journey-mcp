@@ -93,7 +93,7 @@ export function protectedResourceMetadata(cfg: JourneyConfig) {
     authorization_servers: cfg.oauth.issuer ? [cfg.oauth.issuer] : [],
     scopes_supported: [cfg.oauth.requiredScope],
     bearer_methods_supported: ['header'],
-    resource_name: 'Journey AI',
+    resource_name: 'Journey',
     resource_documentation: 'https://journeyfoods.io/mcp',
   };
 }

@@ -84,7 +84,7 @@ function unauthorized(message = 'Authentication required. Send a Journey API key
     headers: {
       'content-type': 'application/json',
       'cache-control': 'no-store',
-      'www-authenticate': 'Bearer realm="Journey AI", error="invalid_token", error_description="Send a Journey API key in x-api-key. Get a free trial key at https://price.journeyfoods.io"',
+      'www-authenticate': 'Bearer realm="Journey", error="invalid_token", error_description="Send a Journey API key in x-api-key. Get a free trial key at https://price.journeyfoods.io"',
     },
   });
 }
@@ -93,7 +93,7 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/') {
-      return Response.json({ name: 'Journey AI', mcp: `${url.origin}/mcp`, auth: ['api_key'], docs: 'https://journeyfoods.io/mcp' });
+      return Response.json({ name: 'Journey', mcp: `${url.origin}/mcp`, auth: ['api_key'], docs: 'https://journeyfoods.io/mcp' });
     }
     // Every data endpoint requires an API key. `/` is discovery only and returns no Journey data.
     if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });

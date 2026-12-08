@@ -39,7 +39,7 @@ beforeAll(async () => {
 describe('remote server auth (MCP authorization spec)', () => {
   it('serves RFC 9728 protected resource metadata', async () => {
     const r = await request(app).get('/.well-known/oauth-protected-resource/mcp');
-    expect(r.body).toMatchObject({ resource: RESOURCE, authorization_servers: [ISSUER], scopes_supported: ['journey:read'] });
+    expect(r.body).toMatchObject({ resource: RESOURCE, authorization_servers: [ISSUER], scopes_supported: ['journey:read'], resource_name: 'Journey' });
   });
   it('challenges unauthenticated requests with WWW-Authenticate and resource_metadata', async () => {
     const r = await request(app).post('/mcp').set(MCP_HEADERS).send(init);
