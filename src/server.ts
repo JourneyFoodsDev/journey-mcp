@@ -1,4 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { CompanyBoundData } from './auth/company-bound.js';
 import { registerTools, type ToolContext } from './tools.js';
 
 export const SERVER_INFO = { name: 'journey-ai', title: 'Journey AI', version: '0.2.1' };
@@ -11,7 +12,9 @@ export const INSTRUCTIONS =
 export function createMcpServer(ctx: ToolContext): McpServer {
   const server = new McpServer(SERVER_INFO, { capabilities: { tools: {}, logging: {} }, instructions: INSTRUCTIONS });
   const outer = ctx.client;
+  const data = ctx.account.authMethod === 'agent' && ctx.account.companyId ? new CompanyBoundData(ctx.data, ctx.account.companyId) : ctx.data;
   registerTools(server, Object.create(ctx, {
+    data: { value: data },
     // MCP clientInfo from initialize when this server saw it (stdio, stateful), else the HTTP user agent.
     client: {
       value: () => {

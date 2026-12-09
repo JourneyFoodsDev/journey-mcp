@@ -65,19 +65,23 @@ export class MockData implements JourneyData {
     return { published: true, base: 100 as const, unit: 'index' as const, horizon_unit: 'month', model: 'ets', beats_naive_by_pct: 12, points: [{ date: '2026-11-01', p10: 90, p50: 100, p90: 110 }] };
   }
   async searchProducts(q: ProductQuery, cred: Credential) {
-    if (!cred.appToken) throw new NotConnectedError('Product lookup');
+    if (!cred.appToken && !cred.endUser?.companyId) throw new NotConnectedError('Product lookup');
     const all = [...this.products.values()].filter((p) => !q.query || p.name.toLowerCase().includes(q.query.toLowerCase()));
     const start = (q.page - 1) * q.limit;
     return { products: all.slice(start, start + q.limit).map(({ ingredients, nutrition, ...r }) => r), total: all.length };
   }
   async getProduct(id: string, cred: Credential) {
-    if (!cred.appToken) throw new NotConnectedError('Product lookup');
+    if (!cred.appToken && !cred.endUser?.companyId) throw new NotConnectedError('Product lookup');
     return this.products.get(id) ?? null;
   }
-  async verifyLabResult(subject: string, resultId?: string, _cred?: Credential, opts: { includePdf?: boolean } = {}): Promise<LabResult> {
+  async verifyLabResult(subject: string, resultId?: string, _cred?: Credential, opts: { includePdf?: boolean; subjectType?: LabResult['subject_type'] } = {}): Promise<LabResult> {
+    this.calls.push(`verifyLabResult:${opts.subjectType ?? 'ingredient'}:${subject}`);
     if (!this.labsConnected) throw new NotConnectedError('Journey Labs verification lookup');
-    if (subject === 'unknown') return { verified: false, subject };
-    return { verified: true, result_id: resultId ?? 'JL-1', subject, lab: 'Journey Labs', accreditation: 'ISO/IEC 17025', summary: 'Gluten below 20 ppm.', tested_at: '2026-09-15', pdf_available: true, pdf_url: opts.includePdf ? 'https://storage.example.test/signed' : null };
+    if (opts.subjectType === 'company') {
+      return { verified: true, subject, subject_type: 'company', status: 'verified', summary: `Private labs for ${subject}.`, company_id: subject };
+    }
+    if (subject === 'unknown') return { verified: false, subject, status: 'none' };
+    return { verified: true, result_id: resultId ?? 'JL-1', subject, ...(opts.subjectType ? { subject_type: opts.subjectType } : {}), lab: 'Journey Labs', accreditation: 'ISO/IEC 17025', summary: 'Gluten below 20 ppm.', tested_at: '2026-09-15', pdf_available: true, pdf_url: opts.includePdf ? 'https://storage.example.test/signed' : null };
   }
 }
 

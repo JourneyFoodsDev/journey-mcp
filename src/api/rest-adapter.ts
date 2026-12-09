@@ -92,6 +92,8 @@ export function normalizeProduct(row: Record<string, unknown>, endpoint: string)
   const id = str(row._id) ?? str(row.id);
   if (!id) throw new UpstreamError('Product record has no id.', 502, endpoint);
   const brand = row.brand && typeof row.brand === 'object' ? str((row.brand as Record<string, unknown>).name) : str(row.brand) ?? str(row.brandName);
+  const company = row.company && typeof row.company === 'object' ? (row.company as Record<string, unknown>) : undefined;
+  const company_id = str(row.companyId) ?? str(row.company_id) ?? (company ? str(company.id) ?? str(company.companyId) : null);
   return {
     id,
     name: str(row.name) ?? id,
@@ -100,6 +102,7 @@ export function normalizeProduct(row: Record<string, unknown>, endpoint: string)
     sub_category: str(row.subCategory),
     brand,
     updated_at: str(row.updatedAt),
+    ...(company_id ? { company_id } : {}),
   };
 }
 
@@ -341,7 +344,7 @@ export class RestJourneyData implements JourneyData {
       case 'labs':
         return Boolean(this.cfg.labsVerifyPath && this.cfg.labsApiBaseUrl);
       case 'products':
-        return Boolean(this.cfg.appApiBaseUrl && cred.appToken);
+        return Boolean(this.cfg.appApiBaseUrl && (cred.appToken || cred.endUser?.companyId));
       case 'prices':
         return Boolean(this.cfg.priceApiBaseUrl && this.cfg.priceApiKey);
       case 'suppliers':
@@ -349,31 +352,45 @@ export class RestJourneyData implements JourneyData {
     }
   }
 
-  private requireSession(cred: Credential): string {
-    if (!cred.appToken) {
+  /**
+   * A signed-in user sends their app session. An agent has no session: the call is limited to
+   * that agent's company, and rows without a matching company id are dropped.
+   */
+  private productAuth(cred: Credential): { bearer?: string; headers: Record<string, string>; companyId?: string } {
+    if (cred.appToken) return { bearer: cred.appToken, headers: this.endUserHeaders(cred) };
+    const companyId = cred.endUser?.companyId;
+    if (!companyId) {
       throw new NotConnectedError('Product data needs a signed-in Journey app account (connect through the remote server with OAuth). Product lookup');
     }
-    return cred.appToken;
+    const headers = this.endUserHeaders(cred, this.cfg.supplierServiceKey ? { 'x-journey-service-key': this.cfg.supplierServiceKey } : undefined);
+    return { headers, companyId };
   }
 
   async searchProducts(q: ProductQuery, cred: Credential): Promise<{ products: ProductSummary[]; total: number | null }> {
-    const bearer = this.requireSession(cred);
-    const payload = (await this.app.request(ENDPOINTS.productList, { query: { search: q.query, page: q.page, limit: q.limit, status: q.status }, bearer, headers: this.endUserHeaders(cred) })) as Record<string, unknown> | null;
+    const auth = this.productAuth(cred);
+    const payload = (await this.app.request(ENDPOINTS.productList, {
+      query: { search: q.query, page: q.page, limit: q.limit, status: q.status, ...(auth.companyId ? { companyId: auth.companyId } : {}) },
+      bearer: auth.bearer,
+      headers: auth.headers,
+    })) as Record<string, unknown> | null;
     const inner = payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? (payload.data as Record<string, unknown>) : payload;
     const rows = unwrap(inner);
     if (!Array.isArray(rows)) throw new UpstreamError('Product list returned an unexpected shape.', 502, ENDPOINTS.productList);
-    return { products: rows.slice(0, q.limit).map((r) => normalizeProduct(r as Record<string, unknown>, ENDPOINTS.productList)), total: num(inner?.total) };
+    let products = rows.slice(0, q.limit).map((r) => normalizeProduct(r as Record<string, unknown>, ENDPOINTS.productList));
+    if (auth.companyId) products = products.filter((p) => p.company_id === auth.companyId);
+    return { products, total: auth.companyId ? products.length : num(inner?.total) };
   }
 
   async getProduct(id: string, cred: Credential): Promise<Product | null> {
-    const bearer = this.requireSession(cred);
+    const auth = this.productAuth(cred);
     const endpoint = ENDPOINTS.productDetail(id);
-    const payload = await this.app.request(endpoint, { bearer, headers: this.endUserHeaders(cred) });
+    const payload = await this.app.request(endpoint, { bearer: auth.bearer, headers: auth.headers });
     if (!payload) return null;
     const row = unwrap(payload);
     if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
     const r = row as Record<string, unknown>;
     const base = normalizeProduct({ _id: id, ...r }, endpoint);
+    if (auth.companyId && base.company_id !== auth.companyId) return null;
     const ingredients = Array.isArray(r.ingredients)
       ? (r.ingredients as unknown[]).map((x) => (x && typeof x === 'object' ? (x as Record<string, unknown>) : { name: String(x) }))
       : undefined;

@@ -23,6 +23,7 @@
     "start": "node dist/cli.js --http",
     "start:stdio": "node dist/cli.js",
     "test": "vitest run",
+    "demo:agent-credentials": "AGENT_CREDENTIALS_DEMO=1 vitest run test/agent-credentials.worker.test.ts --reporter=verbose",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepublishOnly": "npm run build && npm test"
   },

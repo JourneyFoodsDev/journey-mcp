@@ -39,7 +39,11 @@ beforeAll(async () => {
 describe('remote server auth (MCP authorization spec)', () => {
   it('serves RFC 9728 protected resource metadata', async () => {
     const r = await request(app).get('/.well-known/oauth-protected-resource/mcp');
-    expect(r.body).toMatchObject({ resource: RESOURCE, authorization_servers: [ISSUER], scopes_supported: ['journey:read'] });
+    expect(r.body).toMatchObject({
+      resource: RESOURCE,
+      authorization_servers: [ISSUER],
+      scopes_supported: ['journey:read', 'journey:suppliers:read', 'journey:ingredients:read', 'journey:prices:read', 'journey:products:read', 'journey:labs:read'],
+    });
   });
   it('challenges unauthenticated requests with WWW-Authenticate and resource_metadata', async () => {
     const r = await request(app).post('/mcp').set(MCP_HEADERS).send(init);
@@ -58,6 +62,16 @@ describe('remote server auth (MCP authorization spec)', () => {
     const r = await request(app).post('/mcp').set(MCP_HEADERS).set('Authorization', `Bearer ${token}`).send(listTools);
     expect(r.status).toBe(401);
     expect(r.headers['www-authenticate']).toContain('error="invalid_token"');
+  });
+  it('enforces a finer scope on each tool and still allows the price tool', async () => {
+    const token = await sign({ scope: 'journey:prices:read', journey_company_id: 'c-9' });
+    const denied = await request(app).post('/mcp').set(MCP_HEADERS).set('Authorization', `Bearer ${token}`).send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_suppliers', arguments: { query: 'pea' } } });
+    expect(denied.status).toBe(200);
+    expect(denied.body.result.isError).toBe(true);
+    expect(denied.body.result.content[0].text).toContain('journey:suppliers:read');
+    const price = await request(app).post('/mcp').set(MCP_HEADERS).set('Authorization', `Bearer ${token}`).send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_ingredient_price', arguments: { ingredient: 'cocoa' } } });
+    expect(price.status).toBe(200);
+    expect(price.body.result.structuredContent.price.symbol).toBe('COCOA');
   });
   it('rejects tokens without the journey:read scope with 403 insufficient_scope', async () => {
     const token = await sign({ scope: 'profile' });

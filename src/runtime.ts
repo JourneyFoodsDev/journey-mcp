@@ -6,6 +6,7 @@ import { FileUsageStore, MemoryUsageStore } from './policy/usage-store.js';
 import { PolicyEnforcer } from './policy/enforcer.js';
 import { ApiKeyResolver } from './auth/api-key.js';
 import { createTokenVerifier } from './auth/oauth.js';
+import type { JWK } from 'jose';
 import { FileUsageSink, LogUsageSink, MultiUsageSink, type UsageSink } from './telemetry/usage-events.js';
 
 export function buildRuntime(cfg: JourneyConfig = loadConfig(), log: Logger = createLogger()) {
@@ -26,5 +27,18 @@ export function buildRuntime(cfg: JourneyConfig = loadConfig(), log: Logger = cr
     keys: new ApiKeyResolver(cfg.keyLookupUrl, log, (input, init) => fetch(input, init), 5 * 60_000, cfg.priceAccountBaseUrl),
     verifier: createTokenVerifier(cfg),
     usage: sinks.length ? new MultiUsageSink(sinks) : undefined,
+    agentSigningJwk: readAgentSigningJwk(process.env),
+    agentIssuer: process.env.JOURNEY_AGENT_ISSUER?.trim() || undefined,
   };
+}
+
+function readAgentSigningJwk(env: NodeJS.ProcessEnv): JWK | undefined {
+  const raw = env.JOURNEY_AGENT_SIGNING_JWK?.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as JWK;
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
