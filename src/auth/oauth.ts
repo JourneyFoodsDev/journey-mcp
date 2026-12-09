@@ -2,6 +2,7 @@ import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import { AuthError } from '../errors.js';
 import type { JourneyConfig } from '../config.js';
 import type { Account } from './account.js';
+import { FINE_READ_SCOPES, JOURNEY_READ_SCOPE, hasJourneyReadAccess } from './scopes.js';
 
 /**
  * OAuth 2.1 resource-server side of the MCP authorization spec (2025-11-25):
@@ -34,7 +35,7 @@ function toAccount(p: Record<string, unknown>, cfg: JourneyConfig['oauth']): Acc
   const id = companyId ?? userId ?? claim(p, [cfg.accountClaim, 'sub']);
   if (!id) throw new AuthError('Access token has no Journey account.');
   const scopes = scopesOf(p);
-  if (cfg.requiredScope && !scopes.includes(cfg.requiredScope)) throw new AuthError(`Access token is missing the ${cfg.requiredScope} scope.`, 'insufficient_scope');
+  if (cfg.requiredScope && !hasJourneyReadAccess(scopes, cfg.requiredScope)) throw new AuthError(`Access token is missing the ${cfg.requiredScope} scope.`, 'insufficient_scope');
   const tier = claim(p, [cfg.tierClaim]) ?? null;
   const status = claim(p, [cfg.statusClaim, 'journey_status', 'subscription_status', 'status']) ?? null;
   const role = claim(p, [cfg.roleClaim, 'journey_role', 'role']) ?? null;
@@ -91,7 +92,7 @@ export function protectedResourceMetadata(cfg: JourneyConfig) {
   return {
     resource: cfg.resourceUrl,
     authorization_servers: cfg.oauth.issuer ? [cfg.oauth.issuer] : [],
-    scopes_supported: [cfg.oauth.requiredScope],
+    scopes_supported: [...new Set([cfg.oauth.requiredScope, JOURNEY_READ_SCOPE, ...FINE_READ_SCOPES])],
     bearer_methods_supported: ['header'],
     resource_name: 'Journey AI',
     resource_documentation: 'https://journeyfoods.io/mcp',

@@ -4,7 +4,9 @@ import { createLogger } from '../src/logger.js';
 import { buildRuntime } from '../src/runtime.js';
 import { createMcpServer } from '../src/server.js';
 import { readSecretBinding } from '../src/auth/end-user.js';
+import type { Account } from '../src/auth/account.js';
 import { AuthError } from '../src/errors.js';
+import { accountFromAgentToken, isAgentAccessToken, maybeIssueAgentToken } from './agent-grant.js';
 import { createOAuthProvider, mcpResource, resourceMetadataUrl } from './oauth.js';
 export { AccountLedger, JourneyMcp } from './durable-objects.js';
 
@@ -42,6 +44,13 @@ export interface WorkerEnv {
   SESSION_SECRET?: unknown;
   JOURNEY_SUPPLIER_API_KEY?: unknown;
   JOURNEY_END_USER_SIGNING_SECRET?: unknown;
+  /** Private ES256 JWK for per-agent access tokens. Unset leaves x-api-key and the OAuth code flow unchanged. */
+  JOURNEY_AGENT_SIGNING_JWK?: unknown;
+  /** Trusted assertion issuers (public keys or jwks_uri). Not a secret. */
+  JOURNEY_TRUSTED_ASSERTION_ISSUERS?: unknown;
+  /** Which issuer+subject may act for which company, and the hash of any bridge secret. */
+  JOURNEY_AGENT_POLICY?: unknown;
+  JOURNEY_AGENT_ISSUER?: unknown;
   [key: string]: unknown;
 }
 
@@ -109,18 +118,12 @@ function withCors(response: Response, request: Request): Response {
   return out;
 }
 
-/** One MCP request for a Journey API key. x-api-key and OAuth bearer tokens both end here. */
-export async function serveMcp(request: Request, env: WorkerEnv, apiKey: string): Promise<Response> {
+/** One MCP request for an already resolved account. API keys and agent tokens both end here. */
+export async function serveMcpAccount(request: Request, env: WorkerEnv, account: Account): Promise<Response> {
   if (request.method !== 'POST') {
     return Response.json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed. This server is stateless; use POST.' }, id: null }, { status: 405, headers: { allow: 'POST, OPTIONS' } });
   }
   const rt = await runtime(env);
-  let account;
-  try {
-    account = await rt.keys.resolve(apiKey);
-  } catch (e) {
-    return unauthorized(e instanceof AuthError ? e.message : 'Authentication failed.');
-  }
   const server = createMcpServer({
     account,
     data: rt.data,
@@ -140,6 +143,21 @@ export async function serveMcp(request: Request, env: WorkerEnv, apiKey: string)
   }
 }
 
+/** One MCP request for a Journey API key. x-api-key and the pasted-key OAuth grant both end here. */
+export async function serveMcp(request: Request, env: WorkerEnv, apiKey: string): Promise<Response> {
+  if (request.method !== 'POST') {
+    return Response.json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed. This server is stateless; use POST.' }, id: null }, { status: 405, headers: { allow: 'POST, OPTIONS' } });
+  }
+  const rt = await runtime(env);
+  let account;
+  try {
+    account = await rt.keys.resolve(apiKey);
+  } catch (e) {
+    return unauthorized(e instanceof AuthError ? e.message : 'Authentication failed.');
+  }
+  return serveMcpAccount(request, env, account);
+}
+
 async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -152,6 +170,10 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
       docs: 'https://journeyfoods.io/mcp',
     });
   }
+  if (url.pathname === '/token' && request.method === 'POST') {
+    const issued = await maybeIssueAgentToken(request, env);
+    if (issued) return issued;
+  }
   if (url.pathname === '/mcp') {
     // x-api-key: unchanged path for Claude Code, Cursor and scripts.
     const apiKey = request.headers.get('x-api-key');
@@ -160,7 +182,17 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
       return serveMcp(request, env, apiKey.trim());
     }
     // No credential at all: point the client at OAuth discovery (MCP authorization spec, RFC 9728).
-    if (!request.headers.get('authorization')) return unauthorized(undefined, resourceMetadataUrl(mcpResource(env)));
+    const header = request.headers.get('authorization');
+    const bearer = header?.match(/^Bearer\s+(\S+)/i)?.[1];
+    if (bearer && isAgentAccessToken(bearer)) {
+      try {
+        const account = await accountFromAgentToken(bearer, env, url.origin);
+        return serveMcpAccount(request, env, account);
+      } catch (e) {
+        return unauthorized(e instanceof AuthError ? e.message : 'Authentication failed.');
+      }
+    }
+    if (!header) return unauthorized(undefined, resourceMetadataUrl(mcpResource(env)));
   }
   if (!env.OAUTH_KV) return Response.json({ error: 'not_found' }, { status: 404 });
   const provider = createOAuthProvider(env, { serveMcp, resolveKey: async (e, key) => (await runtime(e)).keys.resolve(key) });

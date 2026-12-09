@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { DEV_API_KEY_URL, HOSTED_MCP_URL, PRICE_API_KEY_URL } from './config.js';
 import { JourneyError, NotConnectedError } from './errors.js';
+import { assertToolScope } from './auth/scopes.js';
 import { capNotice, type Enforcer } from './policy/enforcer.js';
 import type { Logger } from './logger.js';
 import type { Account } from './auth/account.js';
@@ -114,6 +115,7 @@ async function emitUsage(ctx: ToolContext, tool: string, started: number, outcom
       client: classifyClient(c.name, c.userAgent),
       ...(c.version ? { client_version: c.version.slice(0, 40) } : {}),
       ...(c.userAgent ? { user_agent: c.userAgent.slice(0, 200) } : {}),
+      ...(ctx.account.agent ? { agent: `${ctx.account.agent.iss} ${ctx.account.agent.sub}`.slice(0, 180) } : {}),
       transport: ctx.transport ?? 'http',
       latency_ms: Date.now() - started,
     });
@@ -129,6 +131,7 @@ function run<A>(ctx: ToolContext, tool: string, fn: (args: A, ctx: ToolContext) 
     const t = tallying(ctx);
     try {
       if (ctx.prepare) await ctx.prepare();
+      assertToolScope(ctx.account, tool);
       await ctx.enforcer.checkRate(ctx.account);
       const result = await fn(args, t.call);
       ctx.log.info('tool call', { tool, account: ctx.account.id, tier: ctx.account.tier ?? 'default', auth: ctx.account.authMethod, ms: Date.now() - started, outcome: result.isError ? 'error' : 'ok' });

@@ -10,7 +10,9 @@ export interface UsageEvent {
   ts: string;
   account: string;
   tier: string;
-  auth: 'oauth' | 'api_key' | 'local';
+  auth: 'oauth' | 'api_key' | 'local' | 'agent';
+  /** Workload issuer and agent id when the caller is one agent. Empty for API keys. */
+  agent?: string;
   tool: string;
   outcome: 'ok' | 'error' | 'cap_exceeded' | 'rate_limited' | 'not_connected';
   error_code?: string;
@@ -56,7 +58,7 @@ export interface AnalyticsEngineDataset {
 /**
  * Cloudflare Workers Analytics Engine. Column layout (keep stable; dashboards query by position):
  * index1 account
- * blob1 tool, blob2 tier, blob3 outcome, blob4 client, blob5 auth, blob6 error_code, blob7 cap_entity_max, blob8 client_version, blob9 transport
+ * blob1 tool, blob2 tier, blob3 outcome, blob4 client, blob5 auth, blob6 error_code, blob7 cap_entity_max, blob8 client_version, blob9 transport, blob10 agent
  * double1 latency_ms, double2 records_total, double3 withheld, double4 cap_used_max,
  * double5 product, double6 supplier, double7 ingredient, double8 price_series, double9 lab_result
  */
@@ -66,7 +68,7 @@ export class AnalyticsEngineUsageSink implements UsageSink {
     const r = e.records;
     this.ds.writeDataPoint({
       indexes: [e.account.slice(0, 96)],
-      blobs: [e.tool, e.tier, e.outcome, e.client, e.auth, e.error_code ?? '', e.cap_entity_max ?? '', e.client_version ?? '', e.transport],
+      blobs: [e.tool, e.tier, e.outcome, e.client, e.auth, e.error_code ?? '', e.cap_entity_max ?? '', e.client_version ?? '', e.transport, e.agent ?? ''],
       doubles: [
         e.latency_ms,
         Object.values(r).reduce((a, b) => a + b, 0),

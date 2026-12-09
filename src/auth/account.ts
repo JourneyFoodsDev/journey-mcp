@@ -16,8 +16,10 @@ export interface Account {
   userId?: string;
   /** Company or price-feed account that owns the allowance. Sent as companyId. */
   companyId?: string;
-  authMethod: 'oauth' | 'api_key' | 'local';
+  authMethod: 'oauth' | 'api_key' | 'local' | 'agent';
   scopes: string[];
+  /** Set for a per-agent token. Caps stay on the company. Usage events name this agent. */
+  agent?: { iss: string; sub: string };
   /** Credential to forward upstream when the caller authenticated with their own Journey API key. Never logged. */
   upstreamApiKey?: string;
   /** Journey app session token for the signed-in user (remote OAuth server only). Never logged. */

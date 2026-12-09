@@ -4,6 +4,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { JourneyConfig } from './config.js';
 import type { Logger } from './logger.js';
 import { AuthError, JourneyError } from './errors.js';
+import type { JWK } from 'jose';
+import { isAgentAccessToken, verifyAgentAccessToken } from './auth/agent-token.js';
 import { protectedResourceMetadata, type TokenVerifier } from './auth/oauth.js';
 import type { ApiKeyResolver } from './auth/api-key.js';
 import type { Account } from './auth/account.js';
@@ -20,6 +22,9 @@ export interface HttpDeps {
   usage?: UsageSink;
   verifier?: TokenVerifier;
   keys: ApiKeyResolver;
+  /** Public verification of per-agent access tokens. Unset leaves bearer checks on the external issuer. */
+  agentSigningJwk?: JWK;
+  agentIssuer?: string;
 }
 
 declare module 'express-serve-static-core' {
@@ -74,8 +79,18 @@ export function createHttpApp(deps: HttpDeps) {
       const apiKey = req.header('x-api-key');
       const authz = req.header('authorization');
       if (authz?.toLowerCase().startsWith('bearer ')) {
-        if (!deps.verifier) throw new AuthError('OAuth is not configured on this server. Use an x-api-key header.', 'oauth_not_configured');
-        req.journeyAccount = await deps.verifier.verify(authz.slice(7).trim());
+        const token = authz.slice(7).trim();
+        if (deps.agentSigningJwk && isAgentAccessToken(token)) {
+          req.journeyAccount = await verifyAgentAccessToken(token, {
+            signingJwk: deps.agentSigningJwk,
+            issuer: deps.agentIssuer ?? new URL(cfg.resourceUrl).origin,
+            resource: cfg.resourceUrl,
+          });
+        } else if (!deps.verifier) {
+          throw new AuthError('OAuth is not configured on this server. Use an x-api-key header.', 'oauth_not_configured');
+        } else {
+          req.journeyAccount = await deps.verifier.verify(token);
+        }
       } else if (apiKey) {
         req.journeyAccount = await deps.keys.resolve(apiKey.trim());
       } else {
