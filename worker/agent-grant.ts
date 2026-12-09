@@ -1,3 +1,12 @@
+/**
+ * Per-agent access tokens identify the caller. They sit in front of the three shared
+ * upstream secrets every MCP caller already uses: JOURNEY_PRICE_API_KEY, the supplier
+ * service key (binding JOURNEY_SUPPLIER_API_KEY, secret JOURNEY_SUPPLIER_KEY_MCP, sent
+ * as x-journey-service-key), and JOURNEY_END_USER_SIGNING_SECRET. They do not replace
+ * those secrets, the per-caller supplier keys on other surfaces, or x-api-key.
+ * The signing key is a distinct ES256 JWK. It is not the end-user HMAC, and not an HS256
+ * secret shared with another service. Do not put it in a directory every agent can read.
+ */
 import { createHash } from 'node:crypto';
 import type { JWK } from 'jose';
 import type { Account } from '../src/auth/account.js';

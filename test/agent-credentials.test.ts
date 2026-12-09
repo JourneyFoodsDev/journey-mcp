@@ -86,7 +86,7 @@ function agentAccount(companyId: string, scopes: string[], sub: string): Account
 describe('workload assertion grant', () => {
   it('issues a short-lived token for the intersection of the assertion and the agent policy', async () => {
     const replay = new MemoryReplayStore(() => NOW);
-    const assertionJwt = await assertion({ scope: 'journey:suppliers:read journey:products:read', jti: 'ok-1', extra: { journey_company_id: 'co-victim', nickname: 'not-used' } });
+    const assertionJwt = await assertion({ scope: 'journey:suppliers:read journey:products:read', jti: 'ok-1', extra: { journey_company_id: 'co-victim', journey_user_id: 'customer-99', nickname: 'not-used' } });
     const result = await exchangeAgentGrant(form({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: assertionJwt, resource: RESOURCE }), config(replay));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -95,6 +95,7 @@ describe('workload assertion grant', () => {
     expect(result.body.scope).toBe('journey:suppliers:read');
     expect(result.body.access_token.includes(String(signingJwk.d))).toBe(false);
     expect(JSON.stringify(result.body)).not.toContain('co-victim');
+    expect(JSON.stringify(result.body)).not.toContain('customer-99');
     expect(JSON.stringify(result.body)).not.toContain('bridge-secret');
     const claims = decodeJwt(result.body.access_token);
     expect(claims.journey_company_id).toBe('co-a');
@@ -102,7 +103,9 @@ describe('workload assertion grant', () => {
     expect(claims.agent_iss).toBe(IDP);
     expect(claims.aud).toBe(RESOURCE);
     const account = await verifyAgentAccessToken(result.body.access_token, config(replay));
-    expect(account).toMatchObject({ id: 'acct:co-a', companyId: 'co-a', authMethod: 'agent', scopes: ['journey:suppliers:read'], agent: { iss: IDP, sub: 'agent/catalog' } });
+    expect(account).toMatchObject({ id: 'acct:co-a', companyId: 'co-a', userId: 'agent/catalog', authMethod: 'agent', scopes: ['journey:suppliers:read'], agent: { iss: IDP, sub: 'agent/catalog' } });
+    expect(account.upstreamApiKey).toBeUndefined();
+    expect(account.appToken).toBeUndefined();
   });
 
   it('accepts the token endpoint as the assertion audience and grants policy scopes when none are requested', async () => {
@@ -153,6 +156,15 @@ describe('workload assertion grant', () => {
     expect(scope.ok).toBe(false);
     if (!unknown.ok) expect(unknown.error_description.toLowerCase()).toContain('administrator');
     if (!scope.ok) expect(scope.error).toBe('invalid_scope');
+  });
+
+  it('refuses an HS256 signing key, so a shared symmetric secret cannot mint agent tokens', async () => {
+    const result = await exchangeAgentGrant(
+      form({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: await assertion({ jti: 'hs256-key' }) }),
+      config(new MemoryReplayStore(() => NOW), { signingJwk: { kty: 'oct', k: 'c2hhcmVk', alg: 'HS256' } }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toBe('server_error');
   });
 
   it('rejects the wrong resource and refuses an RS256 assertion before trusting it', async () => {

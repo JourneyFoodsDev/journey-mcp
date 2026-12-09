@@ -199,7 +199,7 @@ async function signingKeys(jwk: JWK): Promise<{ privateKey: CryptoKey; publicKey
 
 async function issueAccessToken(
   cfg: AgentTokenConfig,
-  rule: { companyId: string; accountId?: string; tier?: string | null; status?: string | null; role?: string | null; userId?: string },
+  rule: { companyId: string; accountId?: string; tier?: string | null; status?: string | null; role?: string | null },
   agentIss: string,
   sub: string,
   scopes: string[],
@@ -358,6 +358,7 @@ export async function verifyAgentAccessToken(token: string, cfg: Pick<AgentToken
     tier: typeof payload.journey_tier === 'string' ? payload.journey_tier : 'free',
     status: typeof payload.journey_status === 'string' ? payload.journey_status : null,
     role: typeof payload.journey_role === 'string' ? payload.journey_role : null,
+    // Agent subject, not a Journey user. Callers cannot name a user to impersonate.
     userId: sub,
     companyId,
     authMethod: 'agent',

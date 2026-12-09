@@ -10,7 +10,6 @@ export interface AgentRule {
   tier?: string | null;
   status?: string | null;
   role?: string | null;
-  userId?: string;
 }
 
 /**
@@ -132,7 +131,6 @@ function parseAgent(value: unknown): AgentRule {
     tier: text(row.tier, 64) ?? null,
     status: text(row.status, 64) ?? null,
     role: text(row.role, 64) ?? null,
-    userId: text(row.userId, 200),
   };
 }
 
