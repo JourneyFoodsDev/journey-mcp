@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Docs: the Journey Open Ingredient Graph and Agent Food Registry public preview MCP server is live at `https://journeylabs.tech/mcp` (Streamable HTTP, JSON-RPC over POST, stateless, no API key). It is separate from the authenticated server at `https://mcp.journeyfoods.io/mcp`. Verified tools: `search_ingredients`, `get_ingredient`, `list_categories`.
 - Atlas outage (Nov 2 2026): the hosted Worker reads ingredients from `https://journey-fallback.journeyfoods.workers.dev/x/devapi` and supplier/app data from `https://journey-fallback.journeyfoods.workers.dev/x/mcp`. Revert those vars to Cloud Run / `https://devapi.journeyfoods.io` when Atlas is back (`mcp_rollback_vars.json`). The price feed stays `https://price.journeyfoods.io`. Price tools return a base-100 index and P10–P90 ranges only.
 - `worker/wrangler.jsonc` declares the live bindings (`MCP_OBJECT`, `ACCOUNT_LEDGER`, `OAUTH_KV`, `USAGE_EVENTS`, and the secrets-store secrets) so a deploy does not drop them.
 - The hosted Worker reads `JOURNEY_PRICE_API_KEY` from the Secrets Store for price tools. Ingredient calls send the caller's developer key in `x-api-key`. A price-feed key is not sent to the fallback dev API.

@@ -2,11 +2,40 @@
 
 **Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity reference prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
 
-- Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP)
+- Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP, API key required)
+- Public preview (Journey Open Ingredient Graph, no API key): `https://journeylabs.tech/mcp` — see [Public preview](#public-preview-journey-open-ingredient-graph)
 - Local package: `npx -y @journeyfoods/mcp` (stdio)
 - Docs: [docs.journeyfoods.io](https://docs.journeyfoods.io) · Website: [journeyfoods.io](https://journeyfoods.io)
 
 Every tool is read-only. Journey AI never creates, changes or deletes data.
+
+## Public preview: Journey Open Ingredient Graph
+
+The hosted server at `https://mcp.journeyfoods.io/mcp` is the full authenticated Journey Foods MCP server. It requires an API key. Setup for that server is unchanged below.
+
+A separate public preview of the Journey Open Ingredient Graph and Agent Food Registry is live and working. The site is [https://journeylabs.tech](https://journeylabs.tech), also served at [https://tech.journeyfoods.io](https://tech.journeyfoods.io). Its MCP endpoint is `https://journeylabs.tech/mcp`.
+
+Verified with `POST https://journeylabs.tech/mcp` (JSON-RPC `tools/list`) on December 9, 2026, and again on December 10, 2026. Transport is Streamable HTTP: JSON-RPC over POST, stateless, with no API key (public preview). This preview does not replace the authenticated server. It does not expose that server's supplier, price, product, or lab tools.
+
+| Tool | What it does |
+|---|---|
+| `search_ingredients` | Search the Journey Open Ingredient Graph public preview by ingredient name. Returns nutrients per 100 g with the source attached. |
+| `get_ingredient` | Get one ingredient record by id (for example `jf-2261421`). |
+| `list_categories` | List the ingredient categories in the public preview. |
+
+Quick start (same block as [`examples/journeylabs-public.json`](examples/journeylabs-public.json)):
+
+```json
+{
+  "mcpServers": {
+    "journey-ingredients": {
+      "url": "https://journeylabs.tech/mcp"
+    }
+  }
+}
+```
+
+Docs: [journeylabs.tech/docs](https://journeylabs.tech/docs). Machine-readable overview: [journeylabs.tech/llms.txt](https://journeylabs.tech/llms.txt).
 
 ## Get an API key
 
@@ -57,6 +86,8 @@ npx -y @journeyfoods/mcp --help
 The hosted Worker (`worker/wrangler.jsonc`) uses the live binding names and points them at the Cloudflare fallback for the Nov 2 2026 Atlas outage: `JOURNEY_DEV_API_BASE` is `https://journey-fallback.journeyfoods.workers.dev/x/devapi` and `JOURNEY_API_BASE` is `https://journey-fallback.journeyfoods.workers.dev/x/mcp`. The file keeps the live Durable Object, KV, Analytics Engine, and secrets-store bindings. Price results from this server are indexes (base 100) and forecast ranges only.
 
 ## Tools
+
+These tools belong to the authenticated Journey Foods server at `https://mcp.journeyfoods.io/mcp`. The public preview at `https://journeylabs.tech/mcp` exposes only the three tools in [Public preview](#public-preview-journey-open-ingredient-graph).
 
 | Tool | What it does |
 |---|---|
