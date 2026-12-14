@@ -219,8 +219,8 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
       }
       await ctx.enforcer.assertCapacity(ctx.account, 'supplier');
       const rows = await ctx.data.searchSuppliers({ ...a, limit: a.limit ?? 10, page: a.page ?? 1 }, cred(ctx));
-      const adm = rows.length ? await ctx.enforcer.admit(ctx.account, 'supplier', rows, (s) => s.id) : { allowed: [], withheld: 0, upgrade: undefined };
-      return ok({ suppliers: adm.allowed, returned: adm.allowed.length, notice: capNotice(adm.withheld, adm.upgrade) });
+      const adm = rows.length ? await ctx.enforcer.admit(ctx.account, 'supplier', rows, (s) => s.id) : { allowed: [], withheld: 0 };
+      return ok({ suppliers: adm.allowed, returned: adm.allowed.length, notice: capNotice(adm.withheld) });
     }),
   );
 
@@ -263,8 +263,8 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
         nutrition_score: i.nutrition_score ?? null,
         sustainability_score: i.sustainability_score ?? null,
       }));
-      const adm = rows.length ? await ctx.enforcer.admit(ctx.account, 'ingredient', rows, (x) => x.id) : { allowed: [], withheld: 0, upgrade: undefined };
-      return ok({ ingredients: adm.allowed, returned: adm.allowed.length, notice: capNotice(adm.withheld, adm.upgrade) });
+      const adm = rows.length ? await ctx.enforcer.admit(ctx.account, 'ingredient', rows, (x) => x.id) : { allowed: [], withheld: 0 };
+      return ok({ ingredients: adm.allowed, returned: adm.allowed.length, notice: capNotice(adm.withheld) });
     }),
   );
 
@@ -301,14 +301,14 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
     'get_ingredient_price',
     {
       title: 'Get ingredient price index',
-      description: 'Get the Journey price index (base 100) and recent index history for an ingredient or commodity (e.g. cocoa, sugar, coffee). Values are indexes, not raw prices. Set include_forecast for the P10/P50/P90 range on the same index.',
+      description: 'Get the Journey price index (base 100) and recent index history for commodity and novel ingredient prices (e.g. cocoa, sugar, coffee). Values are indexes, not raw prices. Set include_forecast for the P10/P50/P90 range on the same index.',
       inputSchema: {
-        ingredient: z.string().min(2).max(100).describe('Ingredient or commodity name or symbol, e.g. "cocoa" or "COCOA"'),
+        ingredient: z.string().min(2).max(100).describe('Commodity or novel ingredient name or symbol, e.g. "cocoa" or "COCOA"'),
         days: z.number().int().min(1).max(3650).default(365).describe('History window in days (default 365). The earliest point in the window is index 100.'),
         include_forecast: z.boolean().default(false).describe('Also return the P10/P50/P90 forecast range on the same base-100 index (published only where it beats a naive backtest)'),
       },
       outputSchema: { price: PriceSchema, forecast: PriceForecastSchema.optional() },
-      annotations: { title: 'Get ingredient price', ...READ_ONLY },
+      annotations: { title: 'Get ingredient price index', ...READ_ONLY },
     },
     run(ctx, 'get_ingredient_price', async (a: { ingredient: string; days?: number; include_forecast?: boolean }, ctx) => {
       need(ctx, 'prices');
@@ -331,7 +331,7 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
     'list_price_series',
     {
       title: 'List price series',
-      description: 'List the ingredients and commodities Journey publishes a price index for (symbol, name, unit, currency). No index levels and no raw prices are included; use get_ingredient_price for the index.',
+      description: 'List commodity and novel ingredient prices Journey publishes a price index for (symbol, name, unit, currency). No index levels and no raw prices are included; use get_ingredient_price for the index.',
       inputSchema: {},
       outputSchema: { series: z.array(PriceSeriesSummarySchema), returned: z.number().int() },
       annotations: { title: 'List price series', ...READ_ONLY },
@@ -392,7 +392,7 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
           })),
         },
         not_found: notFound,
-        notice: capNotice(adm.withheld, adm.upgrade),
+        notice: capNotice(adm.withheld),
       });
     }),
   );
@@ -415,8 +415,8 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
       need(ctx, 'products');
       await ctx.enforcer.assertCapacity(ctx.account, 'product');
       const r = await ctx.data.searchProducts({ query: a.query, status: a.status, page: a.page ?? 1, limit: a.limit ?? 10 }, cred(ctx));
-      const adm = r.products.length ? await ctx.enforcer.admit(ctx.account, 'product', r.products, (p) => p.id) : { allowed: [], withheld: 0, upgrade: undefined };
-      return ok({ products: adm.allowed, returned: adm.allowed.length, total: r.total, notice: capNotice(adm.withheld, adm.upgrade) });
+      const adm = r.products.length ? await ctx.enforcer.admit(ctx.account, 'product', r.products, (p) => p.id) : { allowed: [], withheld: 0 };
+      return ok({ products: adm.allowed, returned: adm.allowed.length, total: r.total, notice: capNotice(adm.withheld) });
     }),
   );
 

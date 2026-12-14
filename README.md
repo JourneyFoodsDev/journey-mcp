@@ -1,6 +1,6 @@
-# Journey AI MCP Server: food and CPG supplier, ingredient and commodity price data for AI agents
+# Journey AI MCP Server: food and CPG supplier, ingredient, commodity and novel ingredient price data for AI agents
 
-**Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity reference prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
+**Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity and novel ingredient prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
 
 - Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP)
 - Local package: `npx -y @journeyfoods/mcp` (stdio)
@@ -26,7 +26,7 @@ claude mcp add --transport http journey https://mcp.journeyfoods.io/mcp --header
 ```
 
 ### ChatGPT
-ChatGPT connectors need OAuth sign-in, which is coming soon on the hosted server, along with a ChatGPT directory listing. Until then, use Journey AI from any of the clients below.
+ChatGPT connectors use OAuth on the hosted server (`https://mcp.journeyfoods.io/mcp`). Dynamic client registration and PKCE S256 are enabled. The consent page asks for your Journey API key. Developer clients can keep sending that key in the `x-api-key` header.
 
 ### Cursor
 Add [`examples/cursor-mcp.json`](examples/cursor-mcp.json) to `.cursor/mcp.json` (hosted). For local use, use the `npx` block from the Claude Desktop example.
@@ -66,7 +66,7 @@ The hosted Worker (`worker/wrangler.jsonc`) uses the live binding names and poin
 | `search_ingredients` | Search the Journey ingredient database, with nutrition and sustainability scores |
 | `get_ingredient` | Ingredient profile: nutrition per 100 g, scores, nutrients, allergens and attributes |
 | `get_ingredient_price` | Price index (base 100) and recent index history, plus an optional P10/P50/P90 forecast range. Raw prices are not returned |
-| `list_price_series` | Every ingredient and commodity Journey publishes an index for (names and units only; no levels) |
+| `list_price_series` | Commodities and novel ingredients Journey publishes an index for (names and units only; no levels) |
 | `search_products` | Search your own products and formulations (signed-in Journey accounts) |
 | `get_product` | One of your products: summary, ingredients and nutrition panel |
 | `verify_lab_result` | Check whether an ingredient, product or supplier has a Journey Labs verified result |
@@ -82,7 +82,7 @@ If a data source needs something this process does not have, the tool says what 
 | Supplier, Growth, Group, Startup | 2% of each data type (suppliers, ingredients, products, lab results) | 60 per minute |
 | Enterprise | Uncapped while the subscription is active or trialing | 300 per minute |
 
-When you reach a limit, the tool tells you and links to upgrade options. For full data access, [contact Journey](https://journeyfoods.io/contact) about a contract.
+When you reach a limit, the tool states the limit and points to the Journey AI docs at [journeyfoods.io/mcp](https://www.journeyfoods.io/mcp).
 
 ## Configuration
 

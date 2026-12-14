@@ -38,8 +38,7 @@
         "supplier": 10,
         "lab_result": 25
       },
-      "lifetimeGroups": [],
-      "upgradeMessage": "Upgrade to the Startup plan in the Journey developer portal at https://dev.journeyfoods.io for higher limits."
+      "lifetimeGroups": []
     },
     "fresh": {
       "selfServe": true,

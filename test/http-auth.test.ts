@@ -37,6 +37,18 @@ beforeAll(async () => {
 });
 
 describe('remote server auth (MCP authorization spec)', () => {
+  it('serves the server card with website, privacy and terms', async () => {
+    const r = await request(app).get('/.well-known/mcp/server-card.json');
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({
+      serverInfo: { name: 'journey-ai', title: 'Journey AI', version: '0.2.1' },
+      websiteUrl: 'https://journeyfoods.io',
+      privacyPolicyUrl: 'https://www.journeyfoods.io/privacy-policy',
+      termsOfServiceUrl: 'https://www.journeyfoods.io/terms-and-conditions',
+    });
+    expect(r.body.description).toContain('commodity and novel ingredient prices');
+    expect(r.body.icons[0].src).toBe('https://www.journeyfoods.io/images/journey-logo.png');
+  });
   it('serves RFC 9728 protected resource metadata', async () => {
     const r = await request(app).get('/.well-known/oauth-protected-resource/mcp');
     expect(r.body).toMatchObject({ resource: RESOURCE, authorization_servers: [ISSUER], scopes_supported: ['journey:read'] });

@@ -80,7 +80,7 @@ describe('merged tool set', () => {
     expect((await enforcer.usage(acct)).used.product).toBe(6); // pid(1) was already counted by the search
   });
 
-  it('get_product is blocked at the free product cap with the upgrade and contract message', async () => {
+  it('get_product is blocked at the free product cap with the informational limit message', async () => {
     const enforcer = clockEnforcer();
     const acct = account('free', 'acct:pcap', { appToken: 'session' });
     await enforcer.admit(acct, 'product', Array.from({ length: 200 }, (_, i) => `x${i}`), (x) => x);
@@ -89,8 +89,9 @@ describe('merged tool set', () => {
     expect(r.isError).toBe(true);
     const e = err(r);
     expect(e.message).toContain('lifetime limit of 200 products');
-    expect(e.message).toContain('Upgrade');
-    expect(e.message).toContain('journeyfoods.io/contact');
+    expect(e.message).toContain('https://www.journeyfoods.io/mcp');
+    expect(e.message).not.toContain('Upgrade');
+    expect(e.message).not.toContain('/contact');
     expect(e.message).toContain('Thank you');
   });
 

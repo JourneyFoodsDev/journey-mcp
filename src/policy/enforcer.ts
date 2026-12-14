@@ -1,4 +1,5 @@
 import { CapExceededError, RateLimitError } from '../errors.js';
+import { LIMITS_INFO_URL } from '../metadata.js';
 import { effectiveLimits, ENTITIES, type Entity, type EffectiveLimits, type PolicyConfig } from './policy.js';
 import type { UsageStore } from './usage-store.js';
 import type { Account } from '../auth/account.js';
@@ -7,8 +8,6 @@ export interface AdmitResult<T> {
   allowed: T[];
   withheld: number;
   remaining: number;
-  /** Tier-specific upgrade hint, for notices about withheld results. */
-  upgrade?: string;
 }
 
 /**
@@ -87,18 +86,18 @@ export class PolicyEnforcer implements Enforcer {
     if (seen >= limits.lifetime[entity]) throw this.capError(entity, limits);
     const g = await this.groupRoom(account.id, entity, limits);
     if (g.room <= 0) throw this.groupError(g.hit!, limits);
-    if (total >= limits.lifetimeTotal) throw new CapExceededError('lifetime_records', 'This account has reached its lifetime record limit.', limits.upgradeMessage);
+    if (total >= limits.lifetimeTotal) throw new CapExceededError('lifetime_records', 'This account has reached its lifetime record limit.');
   }
 
   /** Cap error for tools that need to refuse after a partial admit (e.g. compare_suppliers). */
-  capErrorFor(account: Account, detail: string) {
-    return new CapExceededError('lifetime_records', detail, this.limitsFor(account).upgradeMessage);
+  capErrorFor(_account: Account, detail: string) {
+    return new CapExceededError('lifetime_records', detail);
   }
 
   /**
    * Admit records into an account's lifetime usage. Records the account already received are always allowed again.
    * New records are allowed up to the remaining allowance; the rest are withheld. If every record is new and none
-   * fit, throws CapExceededError with the custom contract message.
+   * fit, throws CapExceededError. The message names the limit and the public docs page.
    */
   async admit<T>(account: Account, entity: Entity, items: T[], idOf: (t: T) => string): Promise<AdmitResult<T>> {
     return this.withLock(account.id, async () => {
@@ -127,10 +126,10 @@ export class PolicyEnforcer implements Enforcer {
       if (allowed.length === 0 && withheld > 0) {
         if (entityRoom <= 0) throw this.capError(entity, limits);
         if (g.room <= 0) throw this.groupError(g.hit!, limits);
-        throw new CapExceededError('lifetime_records', 'This account has reached its lifetime record limit.', limits.upgradeMessage);
+        throw new CapExceededError('lifetime_records', 'This account has reached its lifetime record limit.');
       }
       if (fresh.length) await this.store.add(account.id, entity, fresh);
-      return { allowed, withheld, remaining: Math.max(0, room), upgrade: limits.upgradeMessage };
+      return { allowed, withheld, remaining: Math.max(0, room) };
     });
   }
 
@@ -143,19 +142,19 @@ export class PolicyEnforcer implements Enforcer {
   private capError(entity: Entity, limits: EffectiveLimits) {
     const label: Record<Entity, string> = { product: 'products', supplier: 'suppliers', ingredient: 'ingredients', price_series: 'price series', lab_result: 'lab results' };
     if (entity === 'supplier' && limits.lifetime.supplier === 0) {
-      return new CapExceededError('lifetime_supplier', 'This plan does not include the Journey supplier network.', limits.upgradeMessage);
+      return new CapExceededError('lifetime_supplier', 'This plan does not include the Journey supplier network.');
     }
     const n = limits.lifetime[entity].toLocaleString('en-US');
-    return new CapExceededError(`lifetime_${entity}`, `This account has reached its lifetime limit of ${n} ${label[entity]}.`, limits.upgradeMessage);
+    return new CapExceededError(`lifetime_${entity}`, `This account has reached its lifetime limit of ${n} ${label[entity]}.`);
   }
 
   private groupError(name: string, limits: EffectiveLimits) {
     const g = limits.groups.find((x) => x.name === name)!;
-    return new CapExceededError(`lifetime_${name}`, `This account has reached its combined lifetime limit of ${g.limit.toLocaleString('en-US')} ${g.entities.join(' and ').replace(/_/g, ' ')} records.`, limits.upgradeMessage);
+    return new CapExceededError(`lifetime_${name}`, `This account has reached its combined lifetime limit of ${g.limit.toLocaleString('en-US')} ${g.entities.join(' and ').replace(/_/g, ' ')} records.`);
   }
 }
 
-export function capNotice(withheld: number, upgrade?: string): string | undefined {
+export function capNotice(withheld: number): string | undefined {
   if (!withheld) return undefined;
-  return `${withheld} more result(s) were withheld because this account is at its self-serve data access limit. ${upgrade ? `${upgrade.trim()} ` : ''}Request a custom contract at https://journeyfoods.io/contact for more. Thank you.`;
+  return `${withheld} more result(s) were withheld because this account is at its self-serve data access limit. Details are on ${LIMITS_INFO_URL}. Thank you.`;
 }

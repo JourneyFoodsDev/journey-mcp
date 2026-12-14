@@ -3,6 +3,7 @@ import { loadConfig } from '../src/config.js';
 import { createLogger } from '../src/logger.js';
 import { buildRuntime } from '../src/runtime.js';
 import { createMcpServer } from '../src/server.js';
+import { publicDiscovery, SERVER_CARD } from '../src/metadata.js';
 import { readSecretBinding } from '../src/auth/end-user.js';
 import { AuthError } from '../src/errors.js';
 export { AccountLedger, JourneyMcp } from './durable-objects.js';
@@ -93,7 +94,10 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/') {
-      return Response.json({ name: 'Journey AI', mcp: `${url.origin}/mcp`, auth: ['api_key'], docs: 'https://journeyfoods.io/mcp' });
+      return Response.json(publicDiscovery(`${url.origin}/mcp`, false));
+    }
+    if (request.method === 'GET' && url.pathname === '/.well-known/mcp/server-card.json') {
+      return Response.json(SERVER_CARD);
     }
     // Every data endpoint requires an API key. `/` is discovery only and returns no Journey data.
     if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });

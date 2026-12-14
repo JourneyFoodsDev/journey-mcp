@@ -11,9 +11,28 @@ describe('tool registry', () => {
       expect(t.description && t.description.length).toBeGreaterThan(40);
       expect(t.inputSchema.type).toBe('object');
       expect(t.outputSchema?.type).toBe('object');
+      expect(t.title && t.title.length).toBeGreaterThan(3);
+      expect(t.annotations?.title).toBe(t.title);
       expect(t.annotations?.readOnlyHint).toBe(true);
       expect(t.annotations?.destructiveHint).toBe(false);
+      expect(t.annotations?.openWorldHint).toBe(false);
+      expect(t.annotations?.idempotentHint).toBe(true);
     }
+  });
+
+  it('publishes name, version, website and icon on initialize', async () => {
+    const { client } = await connect();
+    expect(client.getServerVersion()).toMatchObject({
+      name: 'journey-ai',
+      title: 'Journey AI',
+      version: '0.2.1',
+      websiteUrl: 'https://journeyfoods.io',
+      icons: [{ src: 'https://www.journeyfoods.io/images/journey-logo.png', mimeType: 'image/png', sizes: ['962x276'] }],
+    });
+    const instructions = client.getInstructions() ?? '';
+    expect(instructions).toContain('commodity and novel ingredient prices');
+    expect(instructions.toLowerCase()).not.toContain('custom contract');
+    expect(instructions).not.toContain('Upgrade');
   });
 
   it('never uses "thanks" in tool copy', async () => {
