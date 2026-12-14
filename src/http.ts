@@ -11,6 +11,7 @@ import type { JourneyData } from './api/types.js';
 import type { Enforcer } from './policy/enforcer.js';
 import type { UsageSink } from './telemetry/usage-events.js';
 import { createMcpServer } from './server.js';
+import { publicDiscovery, SERVER_CARD } from './metadata.js';
 
 export interface HttpDeps {
   cfg: JourneyConfig;
@@ -58,6 +59,8 @@ export function createHttpApp(deps: HttpDeps) {
   const prm = (_req: Request, res: Response) => res.json(protectedResourceMetadata(cfg));
   app.get('/.well-known/oauth-protected-resource', prm);
   app.get('/.well-known/oauth-protected-resource/*', prm);
+  app.get('/.well-known/mcp/server-card.json', (_req, res) => res.json(SERVER_CARD));
+  app.get('/', (_req, res) => res.json(publicDiscovery(cfg.resourceUrl, Boolean(deps.verifier))));
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
 
   const challenge = (res: Response, err: AuthError) => {

@@ -59,16 +59,19 @@ describe('policy limits', () => {
 });
 
 describe('lifetime caps through the tools', () => {
-  it('hits the ingredient cap and returns the custom contract message', async () => {
+  it('hits the ingredient cap and returns the informational limit message', async () => {
     const { call } = await connect({ account: account('free'), policy: smallPolicy() });
     for (const id of ['i1', 'i2', 'i3']) expect((await call('get_ingredient', { ingredient_id: id })).isError).toBeFalsy();
     const r = await call('get_ingredient', { ingredient_id: 'i4' });
     expect(r.isError).toBe(true);
     expect(r.json.error).toBe('cap_exceeded');
-    expect(r.json.message).toContain('journeyfoods.io');
-    expect(r.json.message).toContain('custom contract');
+    expect(r.json.message).toContain('https://www.journeyfoods.io/mcp');
+    expect(r.json.message).toContain('self-serve data access limit');
     expect(r.json.message).toContain('Thank you');
     expect(r.json.message.toLowerCase()).not.toContain('thanks');
+    expect(r.json.message).not.toContain('Upgrade');
+    expect(r.json.message).not.toContain('custom contract');
+    expect(r.json.message).not.toContain('/contact');
   });
   it('still serves records the account already received after the cap', async () => {
     const { call } = await connect({ account: account('free'), policy: smallPolicy() });
@@ -148,7 +151,10 @@ describe('rate limits', () => {
     for (let i = 0; i < 3; i++) expect((await call('get_supplier', { supplier_id: 's1' })).isError).toBeFalsy();
     const r = await call('get_supplier', { supplier_id: 's1' });
     expect(r.json.error).toBe('rate_limited');
+    expect(r.json.message).toContain('retry in about');
     expect(r.json.message).toContain('Thank you');
+    expect(r.json.message).not.toContain('Upgrade');
+    expect(r.json.message).not.toContain('/contact');
     t += 61_000;
     expect((await call('get_supplier', { supplier_id: 's1' })).isError).toBeFalsy();
   });

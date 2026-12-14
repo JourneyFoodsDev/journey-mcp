@@ -22,7 +22,10 @@ export interface TierLimits {
   lifetimeTotal?: number;
   /** Optional combined caps across entities (applied on top of the per-entity caps). */
   lifetimeGroups?: LifetimeGroup[];
-  /** Extra sentence added to cap-hit messages for this tier, e.g. how to upgrade. No pricing. */
+  /**
+   * Kept so an older policy file still loads. Tool results do not include this text.
+   * Cap and rate-limit notices stay informational.
+   */
   upgradeMessage?: string;
 }
 
@@ -64,7 +67,6 @@ export const DEFAULT_POLICY: PolicyConfig = {
       selfServe: true,
       requestsPerMinute: 10,
       lifetime: { product: 200, ingredient: 200, supplier: 10, lab_result: 25 },
-      upgradeMessage: 'Upgrade to the Startup plan in the Journey developer portal at https://dev.journeyfoods.io for higher limits.',
     },
     // Paid brand plan. No supplier network, so supplier records are not included. Other types use the 2% ceiling.
     fresh: {

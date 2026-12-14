@@ -1,0 +1,66 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.journeyfoods/journey-ai",
+  "title": "Journey AI",
+  "description": "Read-only food supplier, ingredient, commodity and novel price data from Journey Foods.",
+  "version": "0.2.1",
+  "websiteUrl": "https://journeyfoods.io",
+  "repository": {
+    "url": "https://github.com/JourneyFoodsDev/journey-mcp",
+    "source": "github",
+    "id": "1426238725"
+  },
+  "icons": [
+    {
+      "src": "https://www.journeyfoods.io/images/journey-logo.png",
+      "mimeType": "image/png",
+      "sizes": ["962x276"]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.journeyfoods.io/mcp",
+      "headers": [
+        {
+          "name": "x-api-key",
+          "description": "Optional Journey API key for developer clients. OAuth clients can omit this header.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@journeyfoods/mcp",
+      "version": "0.2.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "JOURNEY_API_KEY",
+          "description": "Developer API key for ingredient tools.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "JOURNEY_PRICE_API_KEY",
+          "description": "Price feed key for commodity and novel ingredient price tools.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "privacyPolicyUrl": "https://www.journeyfoods.io/privacy-policy",
+      "termsOfServiceUrl": "https://www.journeyfoods.io/terms-and-conditions",
+      "documentationUrl": "https://www.journeyfoods.io/mcp"
+    }
+  }
+}

@@ -9,10 +9,14 @@ import { CapExceededError } from '../src/errors.js';
 const clock = () => { let t = 0; return () => (t += 7000); };
 const free = () => account('free', `acct:free-${Math.random()}`);
 const expectFreeCapMessage = (m: string) => {
-  expect(m).toContain('https://journeyfoods.io/contact');
-  expect(m).toContain('Upgrade to the Startup plan');
+  expect(m).toContain('https://www.journeyfoods.io/mcp');
+  expect(m).toContain('self-serve data access limit');
   expect(m).toContain('Thank you.');
   expect(m.toLowerCase()).not.toContain('thanks');
+  expect(m).not.toContain('Upgrade');
+  expect(m).not.toContain('custom contract');
+  expect(m).not.toContain('dev.journeyfoods.io');
+  expect(m).not.toContain('/contact');
 };
 
 describe('free tier lifetime caps (200 products, 200 ingredients, 10 suppliers)', () => {
@@ -25,6 +29,7 @@ describe('free tier lifetime caps (200 products, 200 ingredients, 10 suppliers)'
     expect(s.lifetime.ingredient).toBe(Math.floor(DEFAULT_POLICY.totals.ingredient * 0.02));
     expect(s.lifetime.supplier).toBe(Math.floor(DEFAULT_POLICY.totals.supplier * 0.02));
     expect(s.upgradeMessage).toBeUndefined();
+    expect(effectiveLimits(DEFAULT_POLICY, 'free').upgradeMessage).toBeUndefined();
     expect(effectiveLimits(DEFAULT_POLICY, 'free').lifetime.lab_result).toBe(25);
   });
 
@@ -36,7 +41,8 @@ describe('free tier lifetime caps (200 products, 200 ingredients, 10 suppliers)'
     await call('get_supplier', { supplier_id: 's1' }); // already seen, free
     const cmp = await call('compare_suppliers', { supplier_ids: ['s8', 's9', 's10', 's11'] });
     expect(cmp.structuredContent.suppliers.map((x: any) => x.id)).toEqual(['s8', 's9', 's10']);
-    expect(cmp.structuredContent.notice).toContain('Upgrade to the Startup plan');
+    expect(cmp.structuredContent.notice).toContain('https://www.journeyfoods.io/mcp');
+    expect(cmp.structuredContent.notice).not.toContain('Upgrade');
     const capped = await call('get_supplier', { supplier_id: 's12' });
     expect(capped.json.error).toBe('cap_exceeded');
     expect(capped.json.message).toContain('10 suppliers');
@@ -98,7 +104,7 @@ describe('free tier lifetime caps (200 products, 200 ingredients, 10 suppliers)'
     expect(() => validatePolicy({ ...DEFAULT_POLICY, tiers: { ...DEFAULT_POLICY.tiers, free: { ...DEFAULT_POLICY.tiers.free, lifetimeGroups: [{ name: 'x', entities: ['nope' as any], limit: 1 }] } } })).toThrow();
   });
 
-  it('paid tiers keep the contract-only message and the 2% ingredient ceiling', async () => {
+  it('paid tiers keep the informational limit message and the 2% ingredient ceiling', async () => {
     const enforcer = new PolicyEnforcer(DEFAULT_POLICY, new MemoryUsageStore());
     const a = account('startup', 'acct:paid');
     const cap = effectiveLimits(DEFAULT_POLICY, 'startup').lifetime.ingredient;
@@ -106,7 +112,8 @@ describe('free tier lifetime caps (200 products, 200 ingredients, 10 suppliers)'
     await enforcer.admit(a, 'ingredient', Array.from({ length: cap }, (_, i) => `i${i}`), (x) => x);
     const err = await enforcer.admit(a, 'ingredient', ['extra'], (x) => x).catch((e) => e);
     expect(err.message).toContain('10,000 ingredients');
-    expect(err.message).toContain('https://journeyfoods.io/contact');
+    expect(err.message).toContain('https://www.journeyfoods.io/mcp');
     expect(err.message).not.toContain('Upgrade');
+    expect(err.message).not.toContain('/contact');
   });
 });

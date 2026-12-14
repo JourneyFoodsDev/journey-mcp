@@ -1,4 +1,4 @@
-export const CONTRACT_URL = 'https://journeyfoods.io/contact';
+import { LIMITS_INFO_URL } from './metadata.js';
 
 export class JourneyError extends Error {
   constructor(
@@ -15,12 +15,9 @@ export class CapExceededError extends JourneyError {
   constructor(
     public readonly cap: 'lifetime_records' | 'lifetime_ingredients' | string,
     detail: string,
-    upgradeMessage?: string,
   ) {
     super(
-      `${detail} Your Journey account has reached its self-serve data access limit. ` +
-        (upgradeMessage ? `${upgradeMessage.trim()} ` : '') +
-        `To keep going${upgradeMessage ? ' beyond that' : ''}, request a custom contract at ${CONTRACT_URL} and our team will follow up. Thank you.`,
+      `${detail} Your Journey account has reached its self-serve data access limit. Details are on ${LIMITS_INFO_URL}. Thank you.`,
       'cap_exceeded',
       429,
     );
@@ -30,8 +27,7 @@ export class CapExceededError extends JourneyError {
 export class RateLimitError extends JourneyError {
   constructor(public readonly retryAfterSeconds: number) {
     super(
-      `Rate limit reached for this Journey account. Please retry in about ${retryAfterSeconds} seconds. ` +
-        `For higher limits, request a custom contract at ${CONTRACT_URL}. Thank you.`,
+      `Rate limit reached for this Journey account. Please retry in about ${retryAfterSeconds} seconds. Thank you.`,
       'rate_limited',
       429,
     );
