@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Company write tools `request_quotes`, `create_watch`, and `add_to_product`. They are registered only for a company-scoped key with `journey:write` (or the matching finer write scope). A read key and the anonymous public preview do not see them. Each call returns a pending confirmation. `request_quotes` saves a draft and does not send it. Set `JOURNEY_AGENT_API_BASE_URL` to the Journey API. It does not default to the supplier host.
 - Registry `server.json` for `io.journeyfoods/journey-ai` (streamable HTTP at https://mcp.journeyfoods.io/mcp, npm package `@journeyfoods/mcp`).
 - Server instructions, price tool descriptions, and the README say commodity and novel ingredient prices. Price tools still return a base-100 index.
 - Cap and rate-limit tool text states the limit and points at https://www.journeyfoods.io/mcp. It no longer names a plan or a checkout link.

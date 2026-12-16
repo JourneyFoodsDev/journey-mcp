@@ -14,6 +14,11 @@ export interface JourneyConfig {
   endUserSigningSecret?: string;
   /** Price feed base used for GET /api/v1/account. Unset → API keys fall back to a key hash. */
   priceAccountBaseUrl?: string;
+  /**
+   * Journey API origin for company write tools (POST /api/v1/agent/...).
+   * Unset by default so writes are not sent to the supplier or public preview host.
+   */
+  agentApiBaseUrl?: string;
   labsVerifyPath?: string;
   /** Journey Labs API base. Defaults to the app API base. */
   labsApiBaseUrl?: string;
@@ -90,6 +95,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): JourneyConfig 
     labsApiBaseUrl: strip(env.JOURNEY_LABS_API_BASE_URL) ?? strip(env.JOURNEY_APP_API_BASE_URL) ?? supplierApiBaseUrl,
     labsServiceKey: blank(env.JOURNEY_LABS_SERVICE_KEY),
     keyLookupUrl: blank(env.JOURNEY_KEY_LOOKUP_URL),
+    agentApiBaseUrl: strip(env.JOURNEY_AGENT_API_BASE_URL),
     policyFile: blank(env.JOURNEY_POLICY_FILE),
     usageStore: env.JOURNEY_USAGE_STORE === 'file' ? 'file' : 'memory',
     usageFile: blank(env.JOURNEY_USAGE_FILE) ?? '.journey-mcp-usage.json',
