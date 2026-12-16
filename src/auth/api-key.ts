@@ -1,6 +1,7 @@
 import { AuthError } from '../errors.js';
 import type { Logger } from '../logger.js';
 import { fingerprint, type Account } from './account.js';
+import { knownScopes } from './scopes.js';
 import { allowanceOwner, parsePriceAccount, type PriceAccountIdentity } from './end-user.js';
 
 export interface KeyLookupResponse {
@@ -24,12 +25,25 @@ export class ApiKeyResolver {
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly ttlMs = 5 * 60_000,
     private readonly priceApiBaseUrl?: string,
+    private readonly agentApiBaseUrl?: string,
   ) {}
 
   async resolve(key: string, authMethod: Account['authMethod'] = 'api_key'): Promise<Account> {
     const fp = fingerprint(key);
     const hit = this.cache.get(fp);
     if (hit && hit.until > Date.now()) return hit.account;
+    const session = await this.lookupAgentSession(key, fp);
+    if (session) {
+      const account: Account = {
+        id: `acct:${session.companyId}`,
+        companyId: session.companyId,
+        authMethod,
+        scopes: session.scopes,
+        upstreamApiKey: key,
+      };
+      this.cache.set(fp, { account, until: Date.now() + this.ttlMs });
+      return account;
+    }
     const price = await this.lookupPrice(key, fp);
     let account: Account;
     if (price?.stable) {
@@ -70,6 +84,24 @@ export class ApiKeyResolver {
     }
     this.cache.set(fp, { account, until: Date.now() + this.ttlMs });
     return account;
+  }
+
+  /** GET {agent}/api/v1/agent/session. A miss leaves the price-feed identity unchanged. The key is not logged. */
+  private async lookupAgentSession(key: string, fp: string): Promise<{ companyId: string; scopes: string[] } | undefined> {
+    if (!this.agentApiBaseUrl) return undefined;
+    const url = `${this.agentApiBaseUrl.replace(/\/+$/, '')}/api/v1/agent/session`;
+    try {
+      const res = await this.fetchImpl(url, { headers: { 'x-api-key': key, Accept: 'application/json' } });
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as { companyId?: unknown; scopes?: unknown };
+      const companyId = typeof body.companyId === 'string' ? body.companyId.trim() : '';
+      const scopes = knownScopes(Array.isArray(body.scopes) ? body.scopes.map((scope) => String(scope)) : []);
+      if (!companyId || scopes.length === 0) return undefined;
+      return { companyId, scopes };
+    } catch (e) {
+      this.log.warn('agent session lookup failed', { key_fp: fp, error: (e as Error).message });
+      return undefined;
+    }
   }
 
   /** Never treat the API key itself as an account id. */

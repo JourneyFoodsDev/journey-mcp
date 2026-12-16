@@ -72,8 +72,49 @@ export class MockData implements JourneyData {
   }
   async getProduct(id: string, cred: Credential) {
     if (!cred.appToken) throw new NotConnectedError('Product lookup');
+    const formula = this.formulas.get(id);
+    if (formula) {
+      if (formula.companyId !== cred.endUser?.companyId) return null;
+      return { id, name: formula.name, ingredients: formula.ingredients.map((row) => ({ ...row })) };
+    }
     return this.products.get(id) ?? null;
   }
+  formulas = new Map<string, { companyId: string; name: string; ingredients: Array<Record<string, unknown>> }>();
+  /** ingredient id -> owning company. Absent means the Journey catalog. */
+  privateIngredients = new Map<string, string>();
+  sends = 0;
+
+  private proposal(tool: string, summary: string, args: Record<string, unknown>) {
+    return {
+      status: 'pending_confirmation' as const,
+      message: `I need your confirmation before I change anything. ${summary}`,
+      pendingAction: { id: `pending-${tool}`, tool, summary, args },
+      emailed: false as const,
+      sent: false as const,
+    };
+  }
+
+  async requestQuotes(input: { ingredient: string; quantity?: string; notes?: string; supplier_id?: string; idempotency_key?: string }, cred: Credential) {
+    this.calls.push(`requestQuotes:${cred.endUser?.companyId ?? ''}`);
+    if (!cred.endUser?.companyId) return null;
+    return this.proposal('request_quotes', `Save a quote draft for ${input.ingredient}. Nothing is sent until a person approves it in Journey.`, { ...input });
+  }
+
+  async createWatch(input: { ingredient_id: string; signals?: string[] }, cred: Credential) {
+    const company = cred.endUser?.companyId;
+    const owner = this.privateIngredients.get(input.ingredient_id);
+    if (!company || (owner && owner !== company)) return null;
+    return this.proposal('create_watch', `Watch ${input.ingredient_id}.`, { ...input });
+  }
+
+  async addToProduct(input: { product_id: string; ingredient_id: string; weight?: number; unit?: string; percentage?: number }, cred: Credential) {
+    const company = cred.endUser?.companyId;
+    const formula = this.formulas.get(input.product_id);
+    const owner = this.privateIngredients.get(input.ingredient_id);
+    if (!company || !formula || formula.companyId !== company || (owner && owner !== company)) return null;
+    return this.proposal('add_to_product', `Add ${input.ingredient_id} to ${formula.name}.`, { ...input });
+  }
+
   async verifyLabResult(subject: string, resultId?: string, _cred?: Credential, opts: { includePdf?: boolean } = {}): Promise<LabResult> {
     if (!this.labsConnected) throw new NotConnectedError('Journey Labs verification lookup');
     if (subject === 'unknown') return { verified: false, subject };

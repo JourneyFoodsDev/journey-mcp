@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { DEV_API_KEY_URL, HOSTED_MCP_URL, PRICE_API_KEY_URL } from './config.js';
 import { JourneyError, NotConnectedError } from './errors.js';
+import { assertToolScope, hasWriteAccess } from './auth/scopes.js';
 import { capNotice, type Enforcer } from './policy/enforcer.js';
 import type { Logger } from './logger.js';
 import type { Account } from './auth/account.js';
@@ -39,6 +40,7 @@ export interface ToolContext {
 }
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+const PROPOSED_WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const notice = z.string().optional().describe('Present when results were limited by the account data access policy.');
 
 function ok(structured: Record<string, unknown>): CallToolResult {
@@ -129,6 +131,7 @@ function run<A>(ctx: ToolContext, tool: string, fn: (args: A, ctx: ToolContext) 
     const t = tallying(ctx);
     try {
       if (ctx.prepare) await ctx.prepare();
+      assertToolScope(ctx.account, tool);
       await ctx.enforcer.checkRate(ctx.account);
       const result = await fn(args, t.call);
       ctx.log.info('tool call', { tool, account: ctx.account.id, tier: ctx.account.tier ?? 'default', auth: ctx.account.authMethod, ms: Date.now() - started, outcome: result.isError ? 'error' : 'ok' });
@@ -157,6 +160,7 @@ const FEATURE_LABEL = {
   products: 'Product data needs a signed-in Journey app account (connect with OAuth). Product lookup',
   prices: 'Journey price data',
   suppliers: 'Journey supplier data',
+  writes: 'Journey write tools',
 } as const;
 
 /**
@@ -172,6 +176,9 @@ const UNAVAILABLE_DETAIL: Partial<Record<keyof typeof FEATURE_LABEL, string>> = 
   suppliers:
     `Journey supplier data is on the hosted Journey MCP server at ${HOSTED_MCP_URL}. Send your API key in the x-api-key header. ` +
     `Local npx does not call the internal supplier backend unless JOURNEY_SUPPLIER_API_BASE_URL is set, and a user API key is not sent there. No data was returned.`,
+  writes:
+    'Journey write tools need JOURNEY_AGENT_API_BASE_URL set to the Journey API and a company-scoped key with journey:write. ' +
+    'request_quotes saves a draft and does not send it. No change was made.',
 };
 
 /** Refuse before any cap is touched when this server has no backend for the feature. */
@@ -475,6 +482,109 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
       return ok({ result: r });
     }),
   );
+
+  if (ctx.account.companyId && hasWriteAccess(ctx.account.scopes)) registerWriteTools(server, ctx);
+}
+
+const pending = z.object({
+  id: z.string(),
+  tool: z.string(),
+  summary: z.string(),
+  args: z.record(z.unknown()),
+});
+
+function registerWriteTools(server: McpServer, ctx: ToolContext) {
+  server.registerTool(
+    'request_quotes',
+    {
+      title: 'Request a quote draft',
+      description:
+        'Propose a quote request for an ingredient. Journey saves a draft for a person at the company to approve. Nothing is emailed or sent to a supplier. The response is pending confirmation.',
+      inputSchema: {
+        ingredient: z.string().min(1).max(200).describe('Ingredient the quote is about, e.g. "oat flour"'),
+        quantity: z.string().min(1).max(200).optional().describe('Quantity the buyer wants, e.g. "1000 kg"'),
+        notes: z.string().min(1).max(1000).optional().describe('Notes for the buyer to review. Do not include a supplier email.'),
+        supplier_id: z.string().min(1).max(80).optional().describe('Journey supplier id, when the buyer named one'),
+        idempotency_key: z.string().min(1).max(200).optional().describe('Repeat-safe key. The same key and input return the original draft proposal.'),
+      },
+      outputSchema: {
+        status: z.literal('pending_confirmation'),
+        message: z.string(),
+        pendingAction: pending,
+        emailed: z.literal(false),
+        sent: z.literal(false),
+        idempotent: z.boolean().optional(),
+      },
+      annotations: { title: 'Request a quote draft', ...PROPOSED_WRITE },
+    },
+    run(ctx, 'request_quotes', async (a: { ingredient: string; quantity?: string; notes?: string; supplier_id?: string; idempotency_key?: string }, ctx) => {
+      need(ctx, 'writes');
+      const result = await ctx.data.requestQuotes(a, cred(ctx));
+      if (!result) return fail(new JourneyError('The quote draft could not be proposed. No change was made.', 'not_found', 404));
+      return ok(result);
+    }),
+  );
+
+  server.registerTool(
+    'create_watch',
+    {
+      title: 'Watch an ingredient',
+      description:
+        'Propose a watch on an ingredient the company can see, for price, recall, or supplier changes. Nothing is saved until a person confirms it in the Journey app.',
+      inputSchema: {
+        ingredient_id: z.string().min(1).max(80).describe('Journey ingredient id from search_ingredients or get_ingredient'),
+        signals: z.array(z.enum(['price', 'recall', 'supplier'])).min(1).max(3).optional().describe('What to watch. Defaults to price, recall, and supplier.'),
+        idempotency_key: z.string().min(1).max(200).optional().describe('Repeat-safe key for this watch proposal.'),
+      },
+      outputSchema: {
+        status: z.literal('pending_confirmation'),
+        message: z.string(),
+        pendingAction: pending,
+        emailed: z.literal(false),
+        sent: z.literal(false),
+        idempotent: z.boolean().optional(),
+      },
+      annotations: { title: 'Watch an ingredient', ...PROPOSED_WRITE },
+    },
+    run(ctx, 'create_watch', async (a: { ingredient_id: string; signals?: Array<'price' | 'recall' | 'supplier'>; idempotency_key?: string }, ctx) => {
+      need(ctx, 'writes');
+      const result = await ctx.data.createWatch(a, cred(ctx));
+      if (!result) return fail(new JourneyError('No ingredient with that id is available to this company. No change was made.', 'not_found', 404));
+      return ok(result);
+    }),
+  );
+
+  server.registerTool(
+    'add_to_product',
+    {
+      title: 'Add ingredient to a product',
+      description:
+        'Propose adding one ingredient to a product formula the company owns. Existing ingredient rows are left as they are. Nothing changes until a person confirms it in the Journey app. Another company\'s product or private ingredient is not found.',
+      inputSchema: {
+        product_id: z.string().min(1).max(80).describe('Product id from search_products or get_product'),
+        ingredient_id: z.string().min(1).max(80).describe('Ingredient id from the Journey catalog or this company'),
+        weight: z.number().min(0).max(1_000_000).optional().describe('Amount to store on the new row'),
+        unit: z.string().min(1).max(20).optional().describe('Unit for the new row, e.g. "g"'),
+        percentage: z.number().min(0).max(100).optional().describe('Formula percentage for the new row'),
+        idempotency_key: z.string().min(1).max(200).optional().describe('Repeat-safe key for this proposal.'),
+      },
+      outputSchema: {
+        status: z.literal('pending_confirmation'),
+        message: z.string(),
+        pendingAction: pending,
+        emailed: z.literal(false),
+        sent: z.literal(false),
+        idempotent: z.boolean().optional(),
+      },
+      annotations: { title: 'Add ingredient to a product', ...PROPOSED_WRITE },
+    },
+    run(ctx, 'add_to_product', async (a: { product_id: string; ingredient_id: string; weight?: number; unit?: string; percentage?: number; idempotency_key?: string }, ctx) => {
+      need(ctx, 'writes');
+      const result = await ctx.data.addToProduct(a, cred(ctx));
+      if (!result) return fail(new JourneyError('No product with that id belongs to this company. No change was made.', 'not_found', 404));
+      return ok(result);
+    }),
+  );
 }
 
 export const TOOL_NAMES = [
@@ -489,3 +599,5 @@ export const TOOL_NAMES = [
   'get_product',
   'verify_lab_result',
 ] as const;
+
+export const WRITE_TOOL_NAMES = ['request_quotes', 'create_watch', 'add_to_product'] as const;
