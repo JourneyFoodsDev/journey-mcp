@@ -1,5 +1,7 @@
 # Journey AI MCP Server: food and CPG supplier, ingredient, commodity and novel ingredient price data for AI agents
 
+[![Journey MCP server](https://mcprush.com/badge/journey-ai-mcp/card.svg)](https://mcprush.com/to/journey-ai-mcp?ref=badge)
+
 **Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity and novel ingredient prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
 
 - Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP)
