@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Confirmed write tools: `request_quotes`, `create_watch`, `add_to_product`, `draft_spec`, plus `list_actions`, `execute_action`, and `confirm_action`. Writes return a pending confirmation token unless the client accepts an MCP elicitation prompt. Plan checks use the existing policy enforcer. Executed actions are audit logged. Quote requests stay drafts and are not emailed. `JOURNEY_WRITE_TOOLS=off` disables them. `JOURNEY_ACTION_TOKEN_SECRET` signs tokens (falls back to `JOURNEY_END_USER_SIGNING_SECRET`). `JOURNEY_ACTION_AUDIT_FILE` appends audit rows as NDJSON.
 - Registry `server.json` for `io.journeyfoods/journey-ai` (streamable HTTP at https://mcp.journeyfoods.io/mcp, npm package `@journeyfoods/mcp`).
 - Server instructions, price tool descriptions, and the README say commodity and novel ingredient prices. Price tools still return a base-100 index.
 - Cap and rate-limit tool text states the limit and points at https://www.journeyfoods.io/mcp. It no longer names a plan or a checkout link.

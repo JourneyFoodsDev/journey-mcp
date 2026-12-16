@@ -1,22 +1,30 @@
 import { describe, it, expect } from 'vitest';
 import { connect, MockData, account } from './helpers.js';
-import { TOOL_NAMES } from '../src/tools.js';
+import { READ_ONLY_TOOL_NAMES, TOOL_NAMES, WRITE_TOOL_NAMES } from '../src/tools.js';
 
 describe('tool registry', () => {
-  it('exposes exactly the six read-only tools with input and output schemas', async () => {
+  it('exposes the read tools and the confirmed write tools with input and output schemas', async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOL_NAMES].sort());
+    const readOnly = new Set<string>(READ_ONLY_TOOL_NAMES);
+    const writes = new Set<string>(WRITE_TOOL_NAMES);
     for (const t of tools) {
       expect(t.description && t.description.length).toBeGreaterThan(40);
       expect(t.inputSchema.type).toBe('object');
       expect(t.outputSchema?.type).toBe('object');
       expect(t.title && t.title.length).toBeGreaterThan(3);
       expect(t.annotations?.title).toBe(t.title);
-      expect(t.annotations?.readOnlyHint).toBe(true);
       expect(t.annotations?.destructiveHint).toBe(false);
       expect(t.annotations?.openWorldHint).toBe(false);
-      expect(t.annotations?.idempotentHint).toBe(true);
+      if (readOnly.has(t.name)) {
+        expect(t.annotations?.readOnlyHint).toBe(true);
+        expect(t.annotations?.idempotentHint).toBe(true);
+      } else {
+        expect(writes.has(t.name)).toBe(true);
+        expect(t.annotations?.readOnlyHint).toBe(false);
+        expect(t.annotations?.idempotentHint).toBe(false);
+      }
     }
   });
 

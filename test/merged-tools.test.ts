@@ -15,15 +15,12 @@ function clockEnforcer() {
 }
 
 describe('merged tool set', () => {
-  it('registers the ten merged tools, all read-only with output schemas', async () => {
+  it('registers the read tools and confirmed write tools with output schemas', async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOL_NAMES].sort());
-    expect(tools).toHaveLength(10);
-    for (const t of tools) {
-      expect(t.annotations?.readOnlyHint).toBe(true);
-      expect(t.outputSchema).toBeTruthy();
-    }
+    expect(tools).toHaveLength(TOOL_NAMES.length);
+    for (const t of tools) expect(t.outputSchema).toBeTruthy();
   });
 
   it('search_ingredients counts each returned ingredient toward the ingredient cap', async () => {

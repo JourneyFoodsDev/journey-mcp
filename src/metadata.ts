@@ -18,7 +18,7 @@ export const SERVER_ICON = {
 };
 
 export const SERVER_DESCRIPTION =
-  'Read-only food and CPG supplier, ingredient, commodity and novel ingredient prices from Journey Foods.';
+  'Food and CPG supplier, ingredient, commodity and novel ingredient prices from Journey Foods. Writes save only after explicit confirmation and are not sent to suppliers.';
 
 export const SERVER_CARD = {
   serverInfo: {

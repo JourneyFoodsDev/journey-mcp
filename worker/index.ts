@@ -120,6 +120,8 @@ export default {
       log: rt.log,
       usage: rt.usage,
       transport: 'worker',
+      actions: rt.actions,
+      writesEnabled: rt.writesEnabled,
       client: () => ({ userAgent: request.headers.get('user-agent') ?? undefined }),
     });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

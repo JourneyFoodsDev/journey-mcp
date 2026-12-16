@@ -163,4 +163,69 @@ export interface JourneyData {
   getProduct(id: string, cred: Credential): Promise<Product | null>;
   /** Whether a backend is configured for this credential. Tools check it before counting anything. Missing = available. */
   available?(feature: 'ingredients' | 'labs' | 'products' | 'prices' | 'suppliers', cred: Credential): boolean;
+  /** Save draft quote requests. Does not send them. */
+  createQuoteDrafts(input: QuoteDraftInput, cred: Credential): Promise<QuoteDraft>;
+  /** Save a price index and/or recall watch. Does not email anyone. */
+  createWatch(input: WatchInput, cred: Credential): Promise<WatchRecord>;
+  /** Add an ingredient to one of the signed-in account's products. */
+  addIngredientToProduct(input: AddIngredientInput, cred: Credential): Promise<ProductIngredientResult>;
+  /** Save an ingredient spec draft. Does not publish it. */
+  draftIngredientSpec(input: SpecDraftInput, cred: Credential): Promise<SpecDraft>;
+  /** Run one of the 12 catalog actions. */
+  runRegistryAction(id: string, input: Record<string, unknown>, cred: Credential): Promise<unknown>;
+}
+
+export interface QuoteDraftInput {
+  ingredient: string;
+  suppliers: { id: string; name: string }[];
+  quantity?: string | null;
+  unit?: string | null;
+  needed_by?: string | null;
+  notes?: string | null;
+}
+export interface QuoteDraft {
+  id: string;
+  status: 'draft';
+  sent: false;
+  ingredient: string;
+  suppliers: { id: string; name: string }[];
+  quantity?: string | null;
+  unit?: string | null;
+  needed_by?: string | null;
+  notes?: string | null;
+}
+export interface WatchInput {
+  ingredient_id: string;
+  ingredient_name: string;
+  price: boolean;
+  recall: boolean;
+  threshold_pct?: number | null;
+}
+export interface WatchRecord extends WatchInput {
+  id: string;
+  status: 'active';
+}
+export interface AddIngredientInput {
+  product_id: string;
+  ingredient_id: string;
+  ingredient_name: string;
+  percentage?: number | null;
+}
+export interface ProductIngredientResult extends AddIngredientInput {
+  status: 'added';
+}
+export interface SpecSection {
+  heading: string;
+  body: string;
+}
+export interface SpecDraftInput {
+  ingredient_id: string;
+  ingredient_name: string;
+  title: string;
+  sections: SpecSection[];
+  notes?: string | null;
+}
+export interface SpecDraft extends SpecDraftInput {
+  id: string;
+  status: 'draft';
 }

@@ -1,6 +1,6 @@
-import { CapExceededError, RateLimitError } from '../errors.js';
+import { CapExceededError, PlanRestrictedError, RateLimitError } from '../errors.js';
 import { LIMITS_INFO_URL } from '../metadata.js';
-import { effectiveLimits, ENTITIES, type Entity, type EffectiveLimits, type PolicyConfig } from './policy.js';
+import { effectiveLimits, ENTITIES, WRITE_ENTITY, type Entity, type EffectiveLimits, type PolicyConfig, type WriteAction } from './policy.js';
 import type { UsageStore } from './usage-store.js';
 import type { Account } from '../auth/account.js';
 
@@ -17,6 +17,8 @@ export interface AdmitResult<T> {
 export interface Enforcer {
   checkRate(account: Account): void | Promise<void>;
   assertCapacity(account: Account, entity: Entity): Promise<void>;
+  /** Plan gate for a confirmed write, then the related data cap when this action spends one. */
+  assertAction(account: Account, action: WriteAction): Promise<void>;
   admit<T>(account: Account, entity: Entity, items: T[], idOf: (t: T) => string): Promise<AdmitResult<T>>;
   capErrorFor(account: Account, detail: string): Error | Promise<Error>;
   usage(account: Account): Promise<{ tier: string; limits: EffectiveLimits; used: Record<string, number> }>;
@@ -76,6 +78,19 @@ export class PolicyEnforcer implements Enforcer {
       if (r < room) { room = r; hit = g.name; }
     }
     return { room, hit };
+  }
+
+  /**
+   * Refuse a write the plan does not include, then refuse when the related data cap is already full.
+   * registry_execute has no single data type; the caller checks the catalog action's type.
+   */
+  async assertAction(account: Account, action: WriteAction): Promise<void> {
+    const limits = this.limitsFor(account);
+    if (!limits.writes[action]) {
+      throw new PlanRestrictedError(`This plan does not include ${WRITE_LABEL[action]}.`);
+    }
+    const entity = WRITE_ENTITY[action];
+    if (entity) await this.assertCapacity(account, entity);
   }
 
   /** Throws before an upstream call when the account has nothing left for this entity. */
@@ -153,6 +168,14 @@ export class PolicyEnforcer implements Enforcer {
     return new CapExceededError(`lifetime_${name}`, `This account has reached its combined lifetime limit of ${g.limit.toLocaleString('en-US')} ${g.entities.join(' and ').replace(/_/g, ' ')} records.`);
   }
 }
+
+const WRITE_LABEL: Record<WriteAction, string> = {
+  request_quotes: 'quote requests',
+  create_watch: 'price and recall watches',
+  add_to_product: 'adding an ingredient to a product',
+  draft_spec: 'ingredient spec drafts',
+  registry_execute: 'running catalog actions',
+};
 
 export function capNotice(withheld: number): string | undefined {
   if (!withheld) return undefined;

@@ -1,12 +1,12 @@
 # Journey AI MCP Server: food and CPG supplier, ingredient, commodity and novel ingredient price data for AI agents
 
-**Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity and novel ingredient prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
+**Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity and novel ingredient prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations. Confirmed write tools can draft quote requests, save a price or recall watch, add an ingredient to a product, and draft an ingredient spec. Nothing is sent to suppliers.
 
 - Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP)
 - Local package: `npx -y @journeyfoods/mcp` (stdio)
 - Docs: [docs.journeyfoods.io](https://docs.journeyfoods.io) · Website: [journeyfoods.io](https://journeyfoods.io)
 
-Every tool is read-only. Journey AI never creates, changes or deletes data.
+Read tools never change data. Write tools save a record only after explicit confirmation. Quote requests stay drafts and are not emailed.
 
 ## Get an API key
 
@@ -70,6 +70,29 @@ The hosted Worker (`worker/wrangler.jsonc`) uses the live binding names and poin
 | `search_products` | Search your own products and formulations (signed-in Journey accounts) |
 | `get_product` | One of your products: summary, ingredients and nutrition panel |
 | `verify_lab_result` | Check whether an ingredient, product or supplier has a Journey Labs verified result |
+| `request_quotes` | Draft quote requests for one ingredient to specific suppliers or the first N matches. Drafts are saved only after confirmation. Nothing is sent to suppliers |
+| `create_watch` | Save a price index watch, a recall watch, or both, on one ingredient. Saved only after confirmation. Nothing is emailed |
+| `add_to_product` | Add an ingredient to one of your products (signed-in Journey account). Saved only after confirmation |
+| `draft_spec` | Draft an ingredient spec from the Journey profile. Saved only after confirmation. It is not published |
+| `list_actions` | List the 12 catalog actions. Does not run them |
+| `execute_action` | Run one catalog action after the same confirmation and plan checks |
+| `confirm_action` | Execute a pending action with its confirmation token. Single use. Writes an audit row |
+
+Write tools return `pending_confirmation` with a `confirmation_token` and a summary unless the MCP client accepts a confirmation prompt in the same call. Then call `confirm_action`. Set `JOURNEY_WRITE_TOOLS=off` to refuse writes. Fresh plans cannot draft quote requests (no supplier network). Every executed action is audit logged.
+
+Example: draft two quote requests, then confirm.
+
+```json
+{ "name": "request_quotes", "arguments": { "ingredient": "pea protein", "supplier_ids": ["acme", "beta"], "quantity": "1000", "unit": "kg" } }
+```
+
+```json
+{ "status": "pending_confirmation", "action": "request_quotes", "summary": "Draft 2 quote requests for pea protein to Acme, Beta. This saves drafts in Journey. It does not send anything to suppliers.", "confirmation_token": "v1....", "confirm_with": "confirm_action" }
+```
+
+```json
+{ "name": "confirm_action", "arguments": { "confirmation_token": "v1...." } }
+```
 
 If a data source needs something this process does not have, the tool says what to set. Ingredient tools without `JOURNEY_API_KEY` link to [dev.journeyfoods.io](https://dev.journeyfoods.io). Price tools without `JOURNEY_PRICE_API_KEY` link to [price.journeyfoods.io](https://price.journeyfoods.io). Supplier tools without a supplier API base point at `https://mcp.journeyfoods.io/mcp`. Product tools need a signed-in Journey app account.
 

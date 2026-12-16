@@ -10,6 +10,7 @@ import { MemoryUsageStore } from '../src/policy/usage-store.js';
 import { ApiKeyResolver } from '../src/auth/api-key.js';
 import { JwtVerifier, IntrospectionVerifier } from '../src/auth/oauth.js';
 import { MockData } from './helpers.js';
+import { TOOL_NAMES } from '../src/tools.js';
 
 const RESOURCE = 'https://mcp.example.test/mcp';
 const ISSUER = 'https://auth.example.test';
@@ -63,7 +64,7 @@ describe('remote server auth (MCP authorization spec)', () => {
     const token = await sign({ scope: 'journey:read offline_access', journey_account_id: 'c-42', journey_tier: 'startup' });
     const r = await request(app).post('/mcp').set(MCP_HEADERS).set('Authorization', `Bearer ${token}`).send(listTools);
     expect(r.status).toBe(200);
-    expect(r.body.result.tools).toHaveLength(10);
+    expect(r.body.result.tools).toHaveLength(TOOL_NAMES.length);
   });
   it('rejects tokens issued for another resource (audience binding)', async () => {
     const token = await sign({ scope: 'journey:read' }, 'https://other.example.test/mcp');

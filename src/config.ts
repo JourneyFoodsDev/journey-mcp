@@ -42,9 +42,17 @@ export interface JourneyConfig {
     roleClaim: string;
   };
   requestTimeoutMs: number;
+  /** HMAC secret for confirmation tokens. Falls back to the end-user signing secret. */
+  actionTokenSecret?: string;
+  actionTokenTtlSec: number;
+  /** JOURNEY_WRITE_TOOLS=off disables confirmed writes. Default on. */
+  writesEnabled: boolean;
+  /** Optional NDJSON file for executed-action audit rows. */
+  actionAuditFile?: string;
 }
 
 const blank = (v: string | undefined) => (v && v.trim() ? v.trim() : undefined);
+const writesEnabled = (env: NodeJS.ProcessEnv) => !['off', '0', 'false', 'no'].includes((env.JOURNEY_WRITE_TOOLS ?? 'on').trim().toLowerCase());
 const strip = (v: string | undefined) => blank(v)?.replace(/\/+$/, '');
 
 /**
@@ -112,5 +120,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): JourneyConfig 
       roleClaim: blank(env.OAUTH_ROLE_CLAIM) ?? 'journey_role',
     },
     requestTimeoutMs: Number(env.JOURNEY_REQUEST_TIMEOUT_MS || 15000),
+    actionTokenSecret: blank(env.JOURNEY_ACTION_TOKEN_SECRET) ?? blank(env.JOURNEY_END_USER_SIGNING_SECRET),
+    actionTokenTtlSec: Number(env.JOURNEY_ACTION_TOKEN_TTL_SEC || 900),
+    writesEnabled: writesEnabled(env),
+    actionAuditFile: blank(env.JOURNEY_ACTION_AUDIT_FILE),
   };
 }

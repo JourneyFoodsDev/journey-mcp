@@ -55,3 +55,10 @@ export class AuthError extends JourneyError {
     super(message, code, 401);
   }
 }
+
+/** The account's plan does not include this write. Distinct from a lifetime cap. */
+export class PlanRestrictedError extends JourneyError {
+  constructor(detail: string) {
+    super(`${detail} Details are on ${LIMITS_INFO_URL}.`, 'plan_restricted', 403);
+  }
+}

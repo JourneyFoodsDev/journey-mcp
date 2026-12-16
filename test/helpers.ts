@@ -6,7 +6,8 @@ import { DEFAULT_POLICY, type PolicyConfig } from '../src/policy/policy.js';
 import { MemoryUsageStore } from '../src/policy/usage-store.js';
 import { silentLogger } from '../src/logger.js';
 import type { Account } from '../src/auth/account.js';
-import type { Credential, Ingredient, JourneyData, LabResult, Price, PriceForecast, Product, ProductQuery, Supplier } from '../src/api/types.js';
+import type { AddIngredientInput, Credential, Ingredient, JourneyData, LabResult, Price, PriceForecast, Product, ProductIngredientResult, ProductQuery, QuoteDraft, QuoteDraftInput, SpecDraft, SpecDraftInput, Supplier, WatchInput, WatchRecord } from '../src/api/types.js';
+import { createActionService, type ActionService } from '../src/actions/service.js';
 import { NotConnectedError } from '../src/errors.js';
 
 export const supplier = (id: string, extra: Partial<Supplier> = {}): Supplier => ({
@@ -74,6 +75,34 @@ export class MockData implements JourneyData {
     if (!cred.appToken) throw new NotConnectedError('Product lookup');
     return this.products.get(id) ?? null;
   }
+  writes: unknown[] = [];
+  async createQuoteDrafts(input: QuoteDraftInput): Promise<QuoteDraft> {
+    this.writes.push({ kind: 'quote', input });
+    return { id: `q-${this.writes.length}`, status: 'draft', sent: false, ingredient: input.ingredient, suppliers: input.suppliers, quantity: input.quantity, unit: input.unit, needed_by: input.needed_by, notes: input.notes };
+  }
+  async createWatch(input: WatchInput): Promise<WatchRecord> {
+    this.writes.push({ kind: 'watch', input });
+    return { id: `w-${this.writes.length}`, status: 'active', ...input };
+  }
+  async addIngredientToProduct(input: AddIngredientInput): Promise<ProductIngredientResult> {
+    this.writes.push({ kind: 'product', input });
+    const product = this.products.get(input.product_id);
+    if (product) product.ingredients = [...(product.ingredients ?? []), { id: input.ingredient_id, name: input.ingredient_name, percentage: input.percentage }];
+    return { ...input, status: 'added' };
+  }
+  async draftIngredientSpec(input: SpecDraftInput): Promise<SpecDraft> {
+    this.writes.push({ kind: 'spec', input });
+    return { id: `spec-${this.writes.length}`, status: 'draft', ...input };
+  }
+  async runRegistryAction(id: string, input: Record<string, unknown>) {
+    this.writes.push({ kind: 'registry', id, input });
+    if (id === 'ingredient.search') return this.searchIngredients(String(input.name ?? ''), 5, {});
+    if (id === 'ingredient.detail' || id === 'ingredient.list') return this.getIngredient(String(input.id ?? 'i1'), {});
+    if (id === 'supplier.list' || id === 'supplier.ingredients') return this.searchSuppliers({ limit: 2 });
+    if (id === 'formulation.list') return (await this.searchProducts({ page: 1, limit: 2 }, { appToken: 'session' })).products;
+    if (id.endsWith('detail') || id.startsWith('nutrition') || id.startsWith('sustainability')) return this.getProduct(String(input.id), { appToken: 'session' });
+    return { id, scans: 1 };
+  }
   async verifyLabResult(subject: string, resultId?: string, _cred?: Credential, opts: { includePdf?: boolean } = {}): Promise<LabResult> {
     if (!this.labsConnected) throw new NotConnectedError('Journey Labs verification lookup');
     if (subject === 'unknown') return { verified: false, subject };
@@ -83,12 +112,14 @@ export class MockData implements JourneyData {
 
 export const account = (tier: string | null = 'startup', id = 'acct:test', extra: Partial<Account> = {}): Account => ({ id, tier, authMethod: 'api_key', scopes: ['journey:read'], ...extra });
 
-export async function connect(opts: { account?: Account; data?: MockData; policy?: PolicyConfig; enforcer?: PolicyEnforcer; now?: () => number } = {}) {
+export async function connect(opts: { account?: Account; data?: MockData; policy?: PolicyConfig; enforcer?: PolicyEnforcer; now?: () => number; actions?: ActionService; writesEnabled?: boolean; prepareClient?: (client: Client) => void; clientOptions?: ConstructorParameters<typeof Client>[1] } = {}) {
   const data = opts.data ?? new MockData();
   const enforcer = opts.enforcer ?? new PolicyEnforcer(opts.policy ?? DEFAULT_POLICY, new MemoryUsageStore(), opts.now);
-  const server = createMcpServer({ account: opts.account ?? account(), data, enforcer, log: silentLogger });
+  const actions = opts.actions ?? createActionService({ secret: 'test-secret', log: silentLogger });
+  const server = createMcpServer({ account: opts.account ?? account(), data, enforcer, log: silentLogger, actions, writesEnabled: opts.writesEnabled });
   const [a, b] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'test', version: '0' });
+  const client = new Client({ name: 'test', version: '0' }, opts.clientOptions);
+  opts.prepareClient?.(client);
   await Promise.all([server.connect(a), client.connect(b)]);
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const r = await client.callTool({ name, arguments: args });
@@ -97,7 +128,7 @@ export async function connect(opts: { account?: Account; data?: MockData; policy
     try { json = text ? JSON.parse(text) : null; } catch { json = { raw: text }; }
     return { ...r, json } as typeof r & { json: any; structuredContent?: any };
   };
-  return { client, call, data, enforcer };
+  return { client, call, data, enforcer, actions };
 }
 
 /** A policy with small caps so tests can hit them quickly. */

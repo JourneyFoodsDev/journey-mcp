@@ -12,8 +12,11 @@ export const SERVER_INFO = {
 };
 
 export const INSTRUCTIONS =
-  'Journey AI is read-only food and CPG supply chain data: suppliers, ingredients, commodity and novel ingredient prices, your own Journey products and Journey Labs verification. ' +
-  'Start with search_suppliers, search_ingredients or list_price_series. Usage counts toward the account lifetime data limits. When a limit is reached, the tool states that limit.';
+  'Journey AI gives food and CPG supply chain data: suppliers, ingredients, commodity and novel ingredient prices, your own Journey products and Journey Labs verification. ' +
+  'Start with search_suppliers, search_ingredients or list_price_series. ' +
+  'Write tools (request_quotes, create_watch, add_to_product, draft_spec, execute_action) only save after explicit confirmation. ' +
+  'If you do not get a confirmation prompt, call confirm_action with the confirmation_token. Quote requests are drafts and are not sent to suppliers. ' +
+  'Usage counts toward the account lifetime data limits. When a limit is reached, the tool states that limit.';
 
 /** One MCP server per authenticated account context (stateless HTTP creates one per request). */
 export function createMcpServer(ctx: ToolContext): McpServer {

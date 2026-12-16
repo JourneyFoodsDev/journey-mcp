@@ -6,7 +6,9 @@ import { FileUsageStore, MemoryUsageStore } from './policy/usage-store.js';
 import { PolicyEnforcer } from './policy/enforcer.js';
 import { ApiKeyResolver } from './auth/api-key.js';
 import { createTokenVerifier } from './auth/oauth.js';
+import { randomBytes } from 'node:crypto';
 import { FileUsageSink, LogUsageSink, MultiUsageSink, type UsageSink } from './telemetry/usage-events.js';
+import { createActionService } from './actions/service.js';
 
 export function buildRuntime(cfg: JourneyConfig = loadConfig(), log: Logger = createLogger()) {
   const policy = loadPolicy(cfg.policyFile);
@@ -26,5 +28,12 @@ export function buildRuntime(cfg: JourneyConfig = loadConfig(), log: Logger = cr
     keys: new ApiKeyResolver(cfg.keyLookupUrl, log, (input, init) => fetch(input, init), 5 * 60_000, cfg.priceAccountBaseUrl),
     verifier: createTokenVerifier(cfg),
     usage: sinks.length ? new MultiUsageSink(sinks) : undefined,
+    actions: createActionService({
+      secret: cfg.actionTokenSecret ?? randomBytes(32).toString('hex'),
+      log,
+      ttlMs: (Number.isFinite(cfg.actionTokenTtlSec) ? cfg.actionTokenTtlSec : 900) * 1000,
+      auditFile: cfg.actionAuditFile,
+    }),
+    writesEnabled: cfg.writesEnabled,
   };
 }

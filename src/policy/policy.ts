@@ -5,6 +5,19 @@ import { JourneyError } from '../errors.js';
 export type Entity = 'product' | 'supplier' | 'ingredient' | 'price_series' | 'lab_result';
 export const ENTITIES: Entity[] = ['product', 'supplier', 'ingredient', 'price_series', 'lab_result'];
 
+/** Confirmed writes. registry_execute runs one of the 12 catalog actions after the same confirmation. */
+export type WriteAction = 'request_quotes' | 'create_watch' | 'add_to_product' | 'draft_spec' | 'registry_execute';
+export const WRITE_ACTIONS: WriteAction[] = ['request_quotes', 'create_watch', 'add_to_product', 'draft_spec', 'registry_execute'];
+
+/** Data type a write spends. registry_execute spends the catalog action's own type, checked by the caller. */
+export const WRITE_ENTITY: Record<WriteAction, Entity | null> = {
+  request_quotes: 'supplier',
+  create_watch: 'ingredient',
+  add_to_product: 'product',
+  draft_spec: 'ingredient',
+  registry_execute: null,
+};
+
 /** A combined lifetime cap across several entities, e.g. 200 products and ingredients together. */
 export interface LifetimeGroup {
   name: string;
@@ -22,6 +35,11 @@ export interface TierLimits {
   lifetimeTotal?: number;
   /** Optional combined caps across entities (applied on top of the per-entity caps). */
   lifetimeGroups?: LifetimeGroup[];
+  /**
+   * Write actions this tier may confirm. Omitted entries are allowed when the related data cap is above zero.
+   * registry_execute defaults to allowed. A false entry blocks the action even if a data cap remains.
+   */
+  writes?: Partial<Record<WriteAction, boolean>>;
   /**
    * Kept so an older policy file still loads. Tool results do not include this text.
    * Cap and rate-limit notices stay informational.
@@ -68,11 +86,12 @@ export const DEFAULT_POLICY: PolicyConfig = {
       requestsPerMinute: 10,
       lifetime: { product: 200, ingredient: 200, supplier: 10, lab_result: 25 },
     },
-    // Paid brand plan. No supplier network, so supplier records are not included. Other types use the 2% ceiling.
+    // Paid brand plan. No supplier network, so supplier records and quote drafts are not included.
     fresh: {
       selfServe: true,
       requestsPerMinute: 60,
       lifetime: { supplier: 0 },
+      writes: { request_quotes: false },
     },
     // Paid plans below Enterprise (Supplier, Growth, Group, Startup): exactly 2% of each type. No extra ingredient cap.
     startup: {
@@ -95,6 +114,8 @@ export interface EffectiveLimits {
   lifetime: Record<Entity, number>;
   lifetimeTotal: number;
   groups: LifetimeGroup[];
+  /** Whether a confirmed write is allowed on this tier. */
+  writes: Record<WriteAction, boolean>;
   upgradeMessage?: string;
 }
 
@@ -104,6 +125,11 @@ export function validatePolicy(p: PolicyConfig): PolicyConfig {
   }
   if (!p.tiers[p.defaultTier]) throw new JourneyError(`Policy defaultTier "${p.defaultTier}" is not defined.`, 'policy_invalid');
   for (const [name, t] of Object.entries(p.tiers)) {
+    for (const key of Object.keys(t.writes ?? {})) {
+      if (!WRITE_ACTIONS.includes(key as WriteAction)) {
+        throw new JourneyError(`Policy tier "${name}" has an unknown write action "${key}".`, 'policy_invalid');
+      }
+    }
     for (const g of t.lifetimeGroups ?? []) {
       if (!g.entities?.length || g.entities.some((e) => !ENTITIES.includes(e)) || !(g.limit >= 0)) {
         throw new JourneyError(`Policy tier "${name}" has an invalid lifetime group "${g.name}".`, 'policy_invalid');
@@ -164,5 +190,15 @@ export function effectiveLimits(
     : Math.min(def.lifetimeTotal ?? totalCeiling, totalCeiling);
   const rpm = uncapped && contractOverrides?.requestsPerMinute ? contractOverrides.requestsPerMinute : def.requestsPerMinute;
   const groups = (def.lifetimeGroups ?? []).map((g) => ({ ...g, limit: Math.max(0, g.limit) }));
-  return { tier, selfServe: !uncapped, requestsPerMinute: rpm, lifetime, lifetimeTotal, groups, upgradeMessage: def.upgradeMessage };
+  const writes = {} as Record<WriteAction, boolean>;
+  for (const action of WRITE_ACTIONS) {
+    const explicit = def.writes?.[action];
+    if (explicit != null) writes[action] = explicit;
+    else if (action === 'registry_execute') writes[action] = true;
+    else {
+      const entity = WRITE_ENTITY[action];
+      writes[action] = entity ? lifetime[entity] > 0 : true;
+    }
+  }
+  return { tier, selfServe: !uncapped, requestsPerMinute: rpm, lifetime, lifetimeTotal, groups, writes, upgradeMessage: def.upgradeMessage };
 }

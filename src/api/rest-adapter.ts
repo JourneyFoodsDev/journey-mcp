@@ -1,10 +1,10 @@
-import { NotConnectedError, UpstreamError } from '../errors.js';
+import { JourneyError, NotConnectedError, UpstreamError } from '../errors.js';
 import type { JourneyConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import { signEndUser } from '../auth/end-user.js';
 import { JourneyHttpClient, unwrap } from './client.js';
 import { INDEX_BASE, indexForecast, indexHistory, indexLevel, omitRawPrices, readIndex, readRawLevel } from './prices.js';
-import type { Credential, Ingredient, JourneyData, LabLookupOptions, LabResult, Price, PriceForecast, PriceSeriesSummary, Product, ProductQuery, ProductSummary, Supplier, SupplierQuery } from './types.js';
+import type { AddIngredientInput, Credential, Ingredient, JourneyData, LabLookupOptions, LabResult, Price, PriceForecast, PriceSeriesSummary, Product, ProductIngredientResult, ProductQuery, ProductSummary, QuoteDraft, QuoteDraftInput, SpecDraft, SpecDraftInput, Supplier, SupplierQuery, WatchInput, WatchRecord } from './types.js';
 
 /**
  * Endpoint map. Base URLs come from the environment, with production defaults in loadConfig.
@@ -29,6 +29,10 @@ export const ENDPOINTS = {
   commodityList: '/api/v1/commodities',
   productList: '/api/v1/product/product-list',
   productDetail: (id: string) => `/api/v1/product/product-detail/${encodeURIComponent(id)}`,
+  actQuotes: '/api/v1/act/quotes',
+  actWatches: '/api/v1/act/watches',
+  actProductIngredient: (id: string) => `/api/v1/act/products/${encodeURIComponent(id)}/ingredients`,
+  actSpecs: '/api/v1/act/specs',
   commodity: (symbol: string, resource: 'quote' | 'history' | 'forecast') => `/api/v1/commodities/${encodeURIComponent(symbol)}/${resource}`,
 };
 
@@ -386,5 +390,84 @@ export class RestJourneyData implements JourneyData {
       serving_size: r['Serving Size'],
       serving_size_unit: str(r.unitServingSize),
     });
+  }
+
+  private actHeaders(cred: Credential): Record<string, string> {
+    return this.endUserHeaders(cred, this.cfg.supplierServiceKey ? { 'x-journey-service-key': this.cfg.supplierServiceKey } : undefined);
+  }
+
+  private requireAct(): void {
+    if (!this.app.configured) {
+      throw new NotConnectedError(
+        'Journey write actions',
+        'Journey write actions need JOURNEY_APP_API_BASE_URL or JOURNEY_SUPPLIER_API_BASE_URL. Nothing was saved.',
+      );
+    }
+  }
+
+  private async actPost<T>(path: string, body: unknown, cred: Credential): Promise<T> {
+    this.requireAct();
+    const payload = await this.app.request(path, { method: 'POST', body, bearer: cred.appToken, headers: this.actHeaders(cred) });
+    const row = unwrap(payload);
+    if (!row || typeof row !== 'object') throw new UpstreamError('Journey write action returned an unexpected shape.', 502, path);
+    return row as T;
+  }
+
+  async createQuoteDrafts(input: QuoteDraftInput, cred: Credential): Promise<QuoteDraft> {
+    const row = await this.actPost<QuoteDraft>(ENDPOINTS.actQuotes, input, cred);
+    return { ...row, status: 'draft', sent: false };
+  }
+
+  async createWatch(input: WatchInput, cred: Credential): Promise<WatchRecord> {
+    const row = await this.actPost<WatchRecord>(ENDPOINTS.actWatches, input, cred);
+    return { ...input, ...row, status: 'active' };
+  }
+
+  async addIngredientToProduct(input: AddIngredientInput, cred: Credential): Promise<ProductIngredientResult> {
+    const row = await this.actPost<ProductIngredientResult>(ENDPOINTS.actProductIngredient(input.product_id), input, cred);
+    return { ...input, ...row, status: 'added' };
+  }
+
+  async draftIngredientSpec(input: SpecDraftInput, cred: Credential): Promise<SpecDraft> {
+    const row = await this.actPost<SpecDraft>(ENDPOINTS.actSpecs, input, cred);
+    return { ...input, ...row, status: 'draft' };
+  }
+
+  async runRegistryAction(id: string, input: Record<string, unknown>, cred: Credential): Promise<unknown> {
+    const text = (v: unknown) => String(v ?? '').trim();
+    switch (id) {
+      case 'ingredient.search':
+        return this.searchIngredients(text(input.name), 10, cred);
+      case 'ingredient.detail':
+        return this.getIngredient(text(input.id), cred);
+      case 'ingredient.list':
+        return this.actGet('/api/v1/user/ingredient/list', cred);
+      case 'supplier.list':
+        return this.searchSuppliers({ limit: 10, page: 1 }, cred);
+      case 'supplier.ingredients':
+        return this.actGet('/api/v1/supplier/ingredients', cred);
+      case 'formulation.list':
+        return this.searchProducts({ page: 1, limit: 10 }, cred);
+      case 'formulation.detail':
+      case 'nutrition.forProduct':
+      case 'sustainability.forProduct':
+        return this.getProduct(text(input.id), cred);
+      case 'guava.recentScans':
+        return this.actGet('/api/v1/guavaDashboard/recent-scans', cred);
+      case 'guava.stats':
+        return this.actGet('/api/v1/guavaDashboard/guava-stats', cred);
+      case 'guava.topIngredients':
+        return this.actGet('/api/v1/guavaDashboard/top-scanned-ingredients', cred);
+      default:
+        throw new JourneyError(`Unknown action "${id}".`, 'not_found', 404);
+    }
+  }
+
+  private async actGet(path: string, cred: Credential): Promise<unknown> {
+    this.requireAct();
+    if (!cred.appToken) {
+      throw new NotConnectedError('Journey app data', 'This catalog action needs a signed-in Journey app account. Nothing was read.');
+    }
+    return unwrap(await this.app.request(path, { bearer: cred.appToken, headers: this.actHeaders(cred) }));
   }
 }

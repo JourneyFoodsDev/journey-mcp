@@ -10,6 +10,7 @@ import type { Account } from './auth/account.js';
 import type { JourneyData } from './api/types.js';
 import type { Enforcer } from './policy/enforcer.js';
 import type { UsageSink } from './telemetry/usage-events.js';
+import type { ActionService } from './actions/service.js';
 import { createMcpServer } from './server.js';
 import { publicDiscovery, SERVER_CARD } from './metadata.js';
 
@@ -21,6 +22,8 @@ export interface HttpDeps {
   usage?: UsageSink;
   verifier?: TokenVerifier;
   keys: ApiKeyResolver;
+  actions?: ActionService;
+  writesEnabled?: boolean;
 }
 
 declare module 'express-serve-static-core' {
@@ -97,7 +100,7 @@ export function createHttpApp(deps: HttpDeps) {
     const ua = req.get('user-agent') ?? undefined;
     // Clients that send their MCP clientInfo name on every request (x-mcp-client-name is non-standard) are labelled by it.
     const clientName = req.get('x-mcp-client-name') ?? undefined;
-    const server = createMcpServer({ account, data: deps.data, enforcer: deps.enforcer, log, usage: deps.usage, transport: 'http', client: () => ({ name: clientName, userAgent: ua }) });
+    const server = createMcpServer({ account, data: deps.data, enforcer: deps.enforcer, log, usage: deps.usage, transport: 'http', actions: deps.actions, writesEnabled: deps.writesEnabled, client: () => ({ name: clientName, userAgent: ua }) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       void transport.close();

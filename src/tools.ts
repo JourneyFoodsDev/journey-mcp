@@ -6,6 +6,8 @@ import { JourneyError, NotConnectedError } from './errors.js';
 import { capNotice, type Enforcer } from './policy/enforcer.js';
 import type { Logger } from './logger.js';
 import type { Account } from './auth/account.js';
+import { createActionService, type ActionService } from './actions/service.js';
+import { registerWriteTools } from './actions/register-tools.js';
 import { backendPlan } from './auth/end-user.js';
 import type { Entity } from './policy/policy.js';
 import { classifyClient, type UsageEvent, type UsageSink } from './telemetry/usage-events.js';
@@ -36,6 +38,10 @@ export interface ToolContext {
   transport?: UsageEvent['transport'];
   /** Runs before each call (the Worker refreshes the user's session and tier here). */
   prepare?: () => Promise<void>;
+  /** Shared confirmation tokens and audit log. One per process, not one per request. */
+  actions?: ActionService;
+  /** Overrides JOURNEY_WRITE_TOOLS when set. */
+  writesEnabled?: boolean;
 }
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -58,6 +64,7 @@ function tallying(ctx: ToolContext) {
   const enforcer: Enforcer = {
     checkRate: (a) => ctx.enforcer.checkRate(a),
     assertCapacity: (a, e) => ctx.enforcer.assertCapacity(a, e),
+    assertAction: (a, action) => ctx.enforcer.assertAction(a, action),
     capErrorFor: (a, d) => ctx.enforcer.capErrorFor(a, d),
     usage: (a) => ctx.enforcer.usage(a),
     async admit(a, e, items, idOf) {
@@ -475,9 +482,12 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
       return ok({ result: r });
     }),
   );
+
+  const actions = ctx.actions ?? createActionService({ log: ctx.log });
+  registerWriteTools(server, ctx, actions, { run, ok, fail, need, cred });
 }
 
-export const TOOL_NAMES = [
+export const READ_ONLY_TOOL_NAMES = [
   'search_suppliers',
   'get_supplier',
   'compare_suppliers',
@@ -488,4 +498,16 @@ export const TOOL_NAMES = [
   'search_products',
   'get_product',
   'verify_lab_result',
+  'list_actions',
 ] as const;
+
+export const WRITE_TOOL_NAMES = [
+  'request_quotes',
+  'create_watch',
+  'add_to_product',
+  'draft_spec',
+  'execute_action',
+  'confirm_action',
+] as const;
+
+export const TOOL_NAMES = [...READ_ONLY_TOOL_NAMES, ...WRITE_TOOL_NAMES] as const;
