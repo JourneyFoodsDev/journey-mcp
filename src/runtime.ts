@@ -24,7 +24,7 @@ export function buildRuntime(cfg: JourneyConfig = loadConfig(), log: Logger = cr
     policy,
     data: new RestJourneyData(cfg, log),
     enforcer: new PolicyEnforcer(policy, store),
-    keys: new ApiKeyResolver(cfg.keyLookupUrl, log, (input, init) => fetch(input, init), 5 * 60_000, cfg.priceAccountBaseUrl),
+    keys: new ApiKeyResolver(cfg.keyLookupUrl, log, (input, init) => fetch(input, init), 60_000, cfg.priceAccountBaseUrl, cfg.apiBaseUrl, cfg.requestTimeoutMs),
     verifier: createTokenVerifier(cfg),
     usage: sinks.length ? new MultiUsageSink(sinks) : undefined,
     agentSigningJwk: readAgentSigningJwk(process.env),

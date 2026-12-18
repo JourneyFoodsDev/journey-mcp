@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import worker, { FALLBACK_DEV_API_BASE, FALLBACK_MCP_API_BASE } from '../worker/index.js';
+import worker, { FALLBACK_DEV_API_BASE, FALLBACK_MCP_API_BASE, resetWorkerRuntimeForTests } from '../worker/index.js';
+import { createMemoryLedgerNamespace } from './memory-ledger.js';
 
 const env = {
   JOURNEY_DEV_API_BASE: FALLBACK_DEV_API_BASE,
@@ -7,6 +8,7 @@ const env = {
   JOURNEY_PRICE_API_BASE: 'https://price.journeyfoods.io',
   JOURNEY_PRICE_API_KEY: { async get() { return 'price-from-store'; } },
   JOURNEY_SUPPLIER_API_KEY: { async get() { return 'supplier-from-store'; } },
+  ACCOUNT_LEDGER: createMemoryLedgerNamespace(),
 };
 
 type Seen = { url: string; headers: Record<string, string> };
@@ -23,13 +25,18 @@ function headersOf(init?: RequestInit): Record<string, string> {
 afterEach(() => {
   seen.length = 0;
   Reflect.deleteProperty(globalThis, 'fetch');
+  resetWorkerRuntimeForTests();
 });
 
 function installFetch() {
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     seen.push({ url, headers: headersOf(init) });
-    if (url.includes('/api/v1/account')) return new Response('{}', { status: 404 });
+    if (url.includes('/api/v1/account')) {
+      const key = headersOf(init)['x-api-key'];
+      if (key !== 'caller-dev-key') return new Response('{}', { status: 401 });
+      return Response.json({ data: { companyId: 'co-test', tier: 'startup', status: 'active' } });
+    }
     if (url.includes('/ingredients/search')) return Response.json([{ id: 'o1', name: 'Oat' }]);
     if (url.includes('/api/v1/supplier/profiles')) {
       return Response.json({ data: { mongo: true, data: [{ slug: 'acme', displayName: 'Acme', ingredients: ['oat'] }] } });

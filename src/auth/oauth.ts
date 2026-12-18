@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import { AuthError } from '../errors.js';
 import type { JourneyConfig } from '../config.js';
-import type { Account } from './account.js';
+import { applyFreeTrialLimits, isInactiveStatus, type Account } from './account.js';
 import { FINE_READ_SCOPES, JOURNEY_READ_SCOPE, hasJourneyReadAccess } from './scopes.js';
 
 /**
@@ -40,8 +40,9 @@ function toAccount(p: Record<string, unknown>, cfg: JourneyConfig['oauth']): Acc
   const status = claim(p, [cfg.statusClaim, 'journey_status', 'subscription_status', 'status']) ?? null;
   const role = claim(p, [cfg.roleClaim, 'journey_role', 'role']) ?? null;
   const limits = p.journey_limits as Account['contractLimits'] | undefined;
+  if (isInactiveStatus(status)) throw new AuthError('This Journey account is inactive or revoked.', 'key_revoked', 403);
   // The company owns the allowance. The user is still forwarded so the backend can attribute the call.
-  return { id: `acct:${companyId ?? id}`, tier, status, role, userId, companyId, authMethod: 'oauth', scopes, contractLimits: limits };
+  return applyFreeTrialLimits({ id: `acct:${companyId ?? id}`, tier, status, role, userId, companyId, authMethod: 'oauth', scopes, contractLimits: limits });
 }
 
 export class JwtVerifier implements TokenVerifier {

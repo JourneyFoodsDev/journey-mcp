@@ -113,6 +113,54 @@ export function parsePriceAccount(payload: unknown): PriceAccountIdentity {
   return { companyId, accountId, userId, tier, status, role, stable: Boolean(companyId || accountId || userId) };
 }
 
+export interface AccountQuota {
+  callLimit?: number;
+  callsUsed?: number;
+  trialStartedAt?: number;
+  accessUntil?: number;
+}
+
+function timeMs(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v)) return v < 10_000_000_000 ? v * 1000 : v;
+  if (typeof v === 'string' && v.trim()) {
+    const n = Date.parse(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+function numField(obj: Record<string, unknown> | undefined, keys: string[]): number | undefined {
+  if (!obj) return undefined;
+  for (const k of keys) {
+    const v = obj[k];
+    const n = typeof v === 'string' ? Number(v) : v;
+    if (typeof n === 'number' && Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+function timeField(obj: Record<string, unknown> | undefined, keys: string[]): number | undefined {
+  if (!obj) return undefined;
+  for (const k of keys) {
+    const t = timeMs(obj[k]);
+    if (t !== undefined) return t;
+  }
+  return undefined;
+}
+
+/** callLimit / trial window fields from a price-feed or key-lookup body. */
+export function readAccountQuota(payload: unknown): AccountQuota {
+  const root = asObj(payload) ?? {};
+  const data = asObj(root.data) ?? root;
+  const account = asObj(data.account) ?? asObj(root.account);
+  const layers = [data, root, account];
+  const callLimit = layers.map((o) => numField(o, ['callLimit', 'call_limit'])).find((n) => n !== undefined);
+  const callsUsed = layers.map((o) => numField(o, ['callsUsed', 'calls_used'])).find((n) => n !== undefined);
+  const trialStartedAt = layers.map((o) => timeField(o, ['trialStartedAt', 'trial_started_at', 'createdAt', 'created_at', 'startedAt'])).find((n) => n !== undefined);
+  const accessUntil = layers.map((o) => timeField(o, ['trialEndsAt', 'trial_ends_at', 'expiresAt', 'expires_at', 'accessUntil'])).find((n) => n !== undefined);
+  return { callLimit, callsUsed, trialStartedAt, accessUntil };
+}
+
 /** Company owns the allowance. An account id is the owner when the feed has no separate company id. */
 export function allowanceOwner(identity: PriceAccountIdentity): { id?: string; companyId?: string; userId?: string } {
   const companyId = identity.companyId ?? identity.accountId;

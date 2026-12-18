@@ -108,6 +108,15 @@ export function normalizeProduct(row: Record<string, unknown>, endpoint: string)
 
 const matches = (hay: string[], needle?: string) => !needle || hay.some((h) => h.toLowerCase().includes(needle.toLowerCase()));
 
+/** Master catalog is shared. A product row that names a company is returned only for that company. */
+function visibleToCaller(row: Record<string, unknown>, cred: Credential): boolean {
+  const mine = cred.endUser?.companyId?.trim();
+  const company = row.company && typeof row.company === 'object' ? (row.company as Record<string, unknown>) : undefined;
+  const theirs = str(row.companyId) ?? str(row.company_id) ?? (company ? str(company.id) ?? str(company.companyId) : null);
+  if (!mine || !theirs) return true;
+  return mine === theirs;
+}
+
 export class RestJourneyData implements JourneyData {
   readonly dev: JourneyHttpClient;
   readonly suppliers: JourneyHttpClient;
@@ -376,9 +385,14 @@ export class RestJourneyData implements JourneyData {
     const inner = payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? (payload.data as Record<string, unknown>) : payload;
     const rows = unwrap(inner);
     if (!Array.isArray(rows)) throw new UpstreamError('Product list returned an unexpected shape.', 502, ENDPOINTS.productList);
-    let products = rows.slice(0, q.limit).map((r) => normalizeProduct(r as Record<string, unknown>, ENDPOINTS.productList));
+    const objectRows = rows.filter((r) => r && typeof r === 'object') as Record<string, unknown>[];
+    const own = objectRows.filter((r) => visibleToCaller(r, cred));
+    const hidAnotherCompany = own.length !== objectRows.length;
+    let products = own.slice(0, q.limit).map((r) => normalizeProduct(r, ENDPOINTS.productList));
     if (auth.companyId) products = products.filter((p) => p.company_id === auth.companyId);
-    return { products, total: auth.companyId ? products.length : num(inner?.total) };
+    // A mixed page is shortened on purpose. The total then counts only rows this caller can see.
+    const total = auth.companyId || hidAnotherCompany ? products.length : num(inner?.total);
+    return { products, total };
   }
 
   async getProduct(id: string, cred: Credential): Promise<Product | null> {
@@ -389,6 +403,7 @@ export class RestJourneyData implements JourneyData {
     const row = unwrap(payload);
     if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
     const r = row as Record<string, unknown>;
+    if (!visibleToCaller(r, cred)) return null;
     const base = normalizeProduct({ _id: id, ...r }, endpoint);
     if (auth.companyId && base.company_id !== auth.companyId) return null;
     const ingredients = Array.isArray(r.ingredients)

@@ -26,13 +26,20 @@ beforeAll(async () => {
   const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'ES256' };
   const jwks = createLocalJWKSet({ keys: [jwk] });
   sign = (claims, aud = RESOURCE) => new SignJWT(claims).setProtectedHeader({ alg: 'ES256', kid: 'k1' }).setIssuer(ISSUER).setAudience(aud).setSubject('user-1').setExpirationTime('5m').sign(privateKey);
+  const fetchImpl = (async (_input: unknown, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    if (headers.get('x-api-key') === 'local-test-key') {
+      return new Response(JSON.stringify({ data: { companyId: 'co-local', tier: 'startup', status: 'active' } }), { status: 200 });
+    }
+    return new Response('{}', { status: 401 });
+  }) as typeof fetch;
   app = createHttpApp({
     cfg,
     log: silentLogger,
     data: new MockData(),
     enforcer: new PolicyEnforcer(DEFAULT_POLICY, new MemoryUsageStore()),
     verifier: new JwtVerifier(cfg.oauth, RESOURCE, jwks as never),
-    keys: new ApiKeyResolver(undefined, silentLogger),
+    keys: new ApiKeyResolver(undefined, silentLogger, fetchImpl, 60_000, 'https://price.example.test'),
   });
 });
 
@@ -79,11 +86,17 @@ describe('remote server auth (MCP authorization spec)', () => {
     expect(r.status).toBe(403);
     expect(r.headers['www-authenticate']).toContain('insufficient_scope');
   });
-  it('accepts the x-api-key fallback and calls a tool', async () => {
+  it('accepts a verified x-api-key and calls a tool', async () => {
     const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_supplier', arguments: { supplier_id: 's1' } } };
     const r = await request(app).post('/mcp').set(MCP_HEADERS).set('x-api-key', 'local-test-key').send(call);
     expect(r.status).toBe(200);
     expect(r.body.result.structuredContent.supplier.id).toBe('s1');
+  });
+  it('rejects a made-up x-api-key before any data is returned', async () => {
+    const call = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_supplier', arguments: { supplier_id: 's1' } } };
+    const r = await request(app).post('/mcp').set(MCP_HEADERS).set('x-api-key', 'fake-key-test-123').send(call);
+    expect(r.status).toBe(401);
+    expect(JSON.stringify(r.body)).not.toContain('s1');
   });
   it('rejects GET on the stateless endpoint', async () => {
     const r = await request(app).get('/mcp');
@@ -107,7 +120,7 @@ describe('introspection verifier', () => {
 describe('api key resolver', () => {
   it('reads account and tier from the Journey lookup endpoint', async () => {
     const f = (async () => new Response(JSON.stringify({ account_id: 'c-9', tier: 'pro' }), { status: 200 })) as unknown as typeof fetch;
-    const a = await new ApiKeyResolver('https://lookup.example.test', silentLogger, f).resolve('k');
+    const a = await new ApiKeyResolver('https://lookup.example.test', silentLogger, f).resolve('lookup-key');
     expect(a).toMatchObject({ id: 'acct:c-9', tier: 'pro' });
   });
   it('uses the price-feed company id so a second key does not reset the account', async () => {
@@ -132,14 +145,18 @@ describe('api key resolver', () => {
     expect(a.companyId).toBeUndefined();
     expect(a.status).toBe('trialing');
   });
-  it('falls back to the most restrictive tier when no lookup is configured', async () => {
-    const a = await new ApiKeyResolver(undefined, silentLogger).resolve('k');
-    expect(a.tier).toBeNull();
-    expect(a.id).toMatch(/^key:[0-9a-f]{16}$/);
+  it('fails closed when no verifier is configured', async () => {
+    await expect(new ApiKeyResolver(undefined, silentLogger).resolve('not-configured-key')).rejects.toMatchObject({ status: 503, code: 'account_lookup_failed' });
+  });
+  it('rejects a malformed key before calling upstream', async () => {
+    const fetchImpl = (async () => {
+      throw new Error('should not be called');
+    }) as typeof fetch;
+    await expect(new ApiKeyResolver(undefined, silentLogger, fetchImpl, 60_000, 'https://price.example.test').resolve('nope')).rejects.toMatchObject({ status: 401 });
   });
   it('rejects revoked keys', async () => {
     const f = (async () => new Response('{}', { status: 401 })) as unknown as typeof fetch;
-    await expect(new ApiKeyResolver('https://lookup.example.test', silentLogger, f).resolve('k')).rejects.toThrow(/invalid or revoked/);
+    await expect(new ApiKeyResolver('https://lookup.example.test', silentLogger, f).resolve('revoked-key')).rejects.toThrow(/invalid or revoked/);
   });
 });
 
