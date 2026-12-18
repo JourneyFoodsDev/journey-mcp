@@ -70,6 +70,30 @@ export class ApiKeyResolver {
     return account;
   }
 
+  /**
+   * Stdio only. The key is the operator's own environment variable, not a request header.
+   * A timeout or unreachable verifier must not stop the process from starting. 401 and 403 still throw.
+   * The hosted Worker must keep using resolve(), which fails closed.
+   */
+  async resolveLocalOperator(key: string): Promise<Account> {
+    try {
+      return await this.resolve(key, 'local');
+    } catch (e) {
+      if (e instanceof AuthError && e.status >= 500) {
+        const fp = fingerprint(key.trim());
+        this.log.warn('local api key could not be confirmed; starting with the process key only', { key_fp: fp });
+        return {
+          id: `key:${fp}`,
+          tier: null,
+          authMethod: 'local',
+          scopes: ['journey:read'],
+          upstreamApiKey: key.trim(),
+        };
+      }
+      throw e;
+    }
+  }
+
   /** Apply inactive, quota, and free-trial rules. Never called for an unconfirmed key. */
   private finish(account: Account, quota: AccountQuota | undefined): Account {
     if (isInactiveStatus(account.status)) {

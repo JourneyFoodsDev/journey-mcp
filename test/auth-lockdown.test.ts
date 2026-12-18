@@ -200,6 +200,21 @@ describe('api key resolver never grants a free tier by default', () => {
     await expect(resolver.resolve('fake-key-test-123')).rejects.toMatchObject({ status: 401 });
   });
 
+  it('lets a local operator key start when verification is unreachable, and still rejects it for request auth', async () => {
+    const fetchImpl = (async () => { throw new Error('timed out'); }) as typeof fetch;
+    const resolver = new ApiKeyResolver(undefined, silentLogger, fetchImpl, 60_000, 'https://price.example.test', 'https://dev.example.test');
+    const local = await resolver.resolveLocalOperator('operator-price-key');
+    expect(local).toMatchObject({ authMethod: 'local', tier: null });
+    expect(local.id).toMatch(/^key:[0-9a-f]{16}$/);
+    await expect(resolver.resolve('operator-price-key')).rejects.toMatchObject({ status: 503, code: 'account_lookup_failed' });
+  });
+
+  it('still rejects a local operator key that Journey says is invalid', async () => {
+    const fetchImpl = (async () => new Response('{}', { status: 401 })) as typeof fetch;
+    const resolver = new ApiKeyResolver(undefined, silentLogger, fetchImpl, 60_000, 'https://price.example.test');
+    await expect(resolver.resolveLocalOperator('operator-price-key')).rejects.toMatchObject({ status: 401 });
+  });
+
   it('returns 503 when verification throws and does not fall through', async () => {
     const fetchImpl = (async () => { throw new Error('timed out'); }) as typeof fetch;
     const resolver = new ApiKeyResolver(undefined, silentLogger, fetchImpl, 60_000, 'https://price.example.test', 'https://dev.example.test');

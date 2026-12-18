@@ -48,7 +48,7 @@ async function main() {
     rt.log.error('Set JOURNEY_PRICE_API_KEY (free trial: https://price.journeyfoods.io) or JOURNEY_API_KEY (developer key: https://dev.journeyfoods.io).');
     process.exit(1);
   }
-  const resolved = await rt.keys.resolve(identityKey);
+  const resolved = await rt.keys.resolveLocalOperator(identityKey);
   // upstreamApiKey is the developer API key only. The price feed key is a different credential and is not forwarded.
   const account = { ...resolved, authMethod: 'local' as const, upstreamApiKey: rt.cfg.apiKey };
   if (!rt.cfg.apiKey) {
