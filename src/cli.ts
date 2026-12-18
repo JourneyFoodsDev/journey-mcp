@@ -4,7 +4,7 @@ import { buildRuntime } from './runtime.js';
 import { createHttpApp } from './http.js';
 import { createMcpServer, SERVER_INFO } from './server.js';
 
-const HELP = `journey-mcp: Journey AI MCP server (food and CPG supplier, ingredient, commodity and novel ingredient prices)
+const HELP = `journey-mcp: Journey Foods MCP server (food and CPG supplier, ingredient, commodity and novel ingredient prices)
 
 Usage:
   npx -y @journeyfoods/mcp            Run over stdio (for Claude Desktop, Cursor, VS Code and other MCP clients)
@@ -48,7 +48,7 @@ async function main() {
     rt.log.error('Set JOURNEY_PRICE_API_KEY (free trial: https://price.journeyfoods.io) or JOURNEY_API_KEY (developer key: https://dev.journeyfoods.io).');
     process.exit(1);
   }
-  const resolved = await rt.keys.resolve(identityKey);
+  const resolved = await rt.keys.resolveLocalOperator(identityKey);
   // upstreamApiKey is the developer API key only. The price feed key is a different credential and is not forwarded.
   const account = { ...resolved, authMethod: 'local' as const, upstreamApiKey: rt.cfg.apiKey };
   if (!rt.cfg.apiKey) {

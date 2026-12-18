@@ -1,21 +1,46 @@
 import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import type { Entity } from './policy.js';
 
+/** Limits the ledger needs to admit a page without a second round trip. */
+export interface AdmissionBudget {
+  entityLimit: number;
+  totalLimit: number;
+  groups: { name: string; entities: Entity[]; limit: number }[];
+}
+
+export interface AdmissionCommit {
+  allowedIds: string[];
+  withheld: number;
+  remaining: number;
+  blocked?: 'entity' | 'group' | 'total';
+  groupName?: string;
+}
+
 /**
  * Lifetime usage per account: the distinct record ids each account has received.
  * The interface only needs counts and membership checks, so it can be backed by a
  * Durable Object, Postgres or Redis as well as memory or a local file.
- * Production needs a shared durable store so caps hold across instances.
+ * The hosted Worker uses AccountLedger so caps hold across isolates.
  */
 export interface UsageStore {
   /** The subset of `ids` this account has already received for `entity`. */
   hasMany(accountId: string, entity: Entity, ids: string[]): Promise<Set<string>>;
   add(accountId: string, entity: Entity, ids: string[]): Promise<void>;
   counts(accountId: string): Promise<Record<string, number>>;
+  /** Atomic admit. When present, the enforcer uses it so two isolates cannot both pass a cap. */
+  commitAdmission?(accountId: string, entity: Entity, ids: string[], budget: AdmissionBudget): Promise<AdmissionCommit>;
+  /** Durable per-minute window. When present, the in-process window is not used. */
+  hitRate?(accountId: string, limit: number, now: number): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
+  /** Count one data call against callLimit. Does not increment when the account is already at the limit. */
+  consumeCall?(accountId: string, limit: number): Promise<{ allowed: boolean; used: number }>;
+  /** Free-trial clock. Anchors on startedAt, or on the first call when Journey did not send one. */
+  assertWindow?(accountId: string, startedAt: number | undefined, windowMs: number, now: number): Promise<{ ok: boolean }>;
 }
 
 export class MemoryUsageStore implements UsageStore {
   protected data = new Map<string, Map<Entity, Set<string>>>();
+  private calls = new Map<string, number>();
+  private trials = new Map<string, number>();
   protected bucket(accountId: string, entity: Entity) {
     let a = this.data.get(accountId);
     if (!a) this.data.set(accountId, (a = new Map()));
@@ -35,6 +60,18 @@ export class MemoryUsageStore implements UsageStore {
     const out: Record<string, number> = {};
     for (const [e, s] of this.data.get(accountId) ?? []) out[e] = s.size;
     return out;
+  }
+  async consumeCall(accountId: string, limit: number) {
+    const used = this.calls.get(accountId) ?? 0;
+    if (used >= limit) return { allowed: false, used };
+    this.calls.set(accountId, used + 1);
+    return { allowed: true, used: used + 1 };
+  }
+  async assertWindow(accountId: string, startedAt: number | undefined, windowMs: number, now: number) {
+    const known = this.trials.get(accountId);
+    const start = startedAt === undefined ? known ?? now : known === undefined ? startedAt : Math.min(known, startedAt);
+    this.trials.set(accountId, start);
+    return { ok: now <= start + windowMs };
   }
 }
 

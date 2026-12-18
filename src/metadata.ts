@@ -23,7 +23,7 @@ export const SERVER_DESCRIPTION =
 export const SERVER_CARD = {
   serverInfo: {
     name: 'journey-ai',
-    title: 'Journey AI',
+    title: 'Journey Foods',
     version: SERVER_VERSION,
   },
   description: SERVER_DESCRIPTION,
@@ -37,7 +37,7 @@ export const SERVER_CARD = {
 /** Root discovery. Kept free of dataset words so the worker root stays a pointer, not a data response. */
 export function publicDiscovery(mcpUrl: string, oauthConfigured: boolean) {
   return {
-    name: 'Journey AI',
+    name: 'Journey Foods',
     version: SERVER_VERSION,
     mcp: mcpUrl,
     auth: oauthConfigured ? (['api_key', 'oauth'] as const) : (['api_key'] as const),

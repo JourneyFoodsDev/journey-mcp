@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+- Data tools on the hosted Worker require a Journey API key or sign-in session that Journey has confirmed. Unknown keys and verification failures fail closed and return no data. Usage caps are stored in the AccountLedger Durable Object, including across paginated supplier calls. Discovery methods stay public and return no records.
 - Registry `server.json` for `io.journeyfoods/journey-ai` (streamable HTTP at https://mcp.journeyfoods.io/mcp, npm package `@journeyfoods/mcp`).
 - Server instructions, price tool descriptions, and the README say commodity and novel ingredient prices. Price tools still return a base-100 index.
 - Cap and rate-limit tool text states the limit and points at https://www.journeyfoods.io/mcp. It no longer names a plan or a checkout link.

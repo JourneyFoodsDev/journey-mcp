@@ -24,7 +24,7 @@ describe('tool registry', () => {
     const { client } = await connect();
     expect(client.getServerVersion()).toMatchObject({
       name: 'journey-ai',
-      title: 'Journey AI',
+      title: 'Journey Foods',
       version: '0.2.1',
       websiteUrl: 'https://journeyfoods.io',
       icons: [{ src: 'https://www.journeyfoods.io/images/journey-logo.png', mimeType: 'image/png', sizes: ['962x276'] }],
