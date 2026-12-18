@@ -145,6 +145,58 @@ describe('USAGE_EVENTS analytics', () => {
     expect(JSON.stringify(await limited.json())).not.toContain(KEY);
   });
 
+  it('does not store a key prefix or a bearer token in the tool name', async () => {
+    const points: Point[] = [];
+    const env = baseEnv(points);
+    installFetch();
+    const longKey = `k${'a'.repeat(88)}Z`;
+    const prefixed = await post(env, { 'x-api-key': longKey }, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: longKey.slice(0, 70), arguments: { query: 'oat' } },
+    });
+    expect(prefixed.status).toBe(401);
+    expect(points[0].blobs?.[0]).toBe('tools/call');
+    expect(JSON.stringify(points)).not.toContain(longKey.slice(0, 64));
+
+    points.length = 0;
+    const named = await post(env, { 'x-api-key': longKey });
+    expect(named.status).toBe(401);
+    expect(points[0].blobs?.[0]).toBe('search_suppliers');
+    expect(JSON.stringify(points)).not.toContain(longKey.slice(0, 16));
+
+    points.length = 0;
+    const token = 'jny_this-is-a-bearer-token-value';
+    const bearer = await worker.fetch(new Request('https://mcp.journeyfoods.io/mcp', {
+      method: 'POST',
+      headers: { ...MCP_HEADERS, Authorization: `Bearer ${token}`, 'user-agent': token },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: token, arguments: {} } }),
+    }), env);
+    expect(bearer.status).toBe(401);
+    expect(points[0].blobs?.[0]).toBe('tools/call');
+    expect(points[0].blobs?.[3]).toBe('unknown');
+    expect(JSON.stringify(points)).not.toContain(token);
+    expect(JSON.stringify(points)).not.toContain(token.slice(0, 16));
+  });
+
+  it('records a ledger failure separately from an exhausted quota', async () => {
+    const points: Point[] = [];
+    installFetch('quota');
+    const env = {
+      ...baseEnv(points),
+      ACCOUNT_LEDGER: {
+        idFromName(name: string) { return name; },
+        get() {
+          return { async consumeCall() { throw new Error('durable object unavailable'); } };
+        },
+      },
+    };
+    const res = await post(env, { 'x-api-key': KEY });
+    expect(res.status).toBe(503);
+    expect(points[0].blobs?.[5]).toBe('ledger_unavailable');
+    expect(points[0].doubles?.[9]).toBe(503);
+    expect(points.some((p) => p.blobs?.[5] === 'key_quota')).toBe(false);
+    assertNoSecrets(points);
+  });
+
   it('serves a tool call when USAGE_EVENTS is not bound', async () => {
     installFetch();
     const env = baseEnv([]);

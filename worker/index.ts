@@ -160,21 +160,44 @@ async function authenticate(request: Request, env: WorkerEnv, rt: Awaited<Return
 }
 
 function accountIndex(account: Account | undefined, apiKey: string | undefined): string {
-  if (account?.id && (!apiKey || !account.id.includes(apiKey))) return account.id.slice(0, 96);
+  if (account?.id && (!apiKey || !leaksCredential(account.id, [apiKey]))) return account.id.slice(0, 96);
   if (apiKey) return `key:${fingerprint(apiKey)}`;
   return 'anonymous';
 }
 
-function callToolName(body: unknown, apiKey?: string): string {
+function bearerToken(request: Request): string | undefined {
+  const header = request.headers.get('authorization');
+  if (!header?.toLowerCase().startsWith('bearer ')) return undefined;
+  const token = header.slice(7).trim();
+  return token || undefined;
+}
+
+/** True when `value` is a credential or a long enough slice of one, including a slice taken before the check. */
+function leaksCredential(value: string, secrets: string[]): boolean {
+  const text = value.trim();
+  if (!text) return false;
+  return secrets.some((secret) => {
+    if (!secret) return false;
+    if (text.includes(secret) || (secret.includes(text) && text.length >= 8)) return true;
+    return false;
+  });
+}
+
+function callToolName(body: unknown, secrets: string[]): string {
   if (!body || typeof body !== 'object') return 'tools/call';
   const rec = body as { method?: unknown; params?: { name?: unknown } };
   const method = typeof rec.method === 'string' ? rec.method : '';
   if (method === 'tools/call' && typeof rec.params?.name === 'string') {
-    const name = rec.params.name.trim().slice(0, 64);
-    if (name && (!apiKey || !name.includes(apiKey))) return name;
+    const full = rec.params.name.trim();
+    if (!full || leaksCredential(full, secrets)) return 'tools/call';
+    const name = full.slice(0, 64);
+    if (leaksCredential(name, secrets)) return 'tools/call';
+    return name;
   }
-  if (method && (!apiKey || !method.includes(apiKey))) return method.slice(0, 64);
-  return 'tools/call';
+  if (!method || leaksCredential(method, secrets)) return 'tools/call';
+  const short = method.slice(0, 64);
+  if (leaksCredential(short, secrets)) return 'tools/call';
+  return short;
 }
 
 /** Auth and quota rejections never reach a tool handler, so they are recorded here. Failures are ignored. */
@@ -186,16 +209,16 @@ function recordRejection(
 ): void {
   const secrets = (fields.secrets ?? []).filter((s) => s.length > 0);
   const rawUa = request.headers.get('user-agent') ?? undefined;
-  const ua = rawUa && secrets.some((s) => rawUa.includes(s)) ? undefined : rawUa;
-  let errorCode = fields.errorCode.slice(0, 64);
-  if (secrets.some((s) => errorCode.includes(s))) errorCode = 'auth_error';
+  const ua = rawUa && leaksCredential(rawUa, secrets) ? undefined : rawUa;
+  const errorCode = leaksCredential(fields.errorCode, secrets) || leaksCredential(fields.errorCode.slice(0, 64), secrets) ? 'auth_error' : fields.errorCode.slice(0, 64);
+  const tool = leaksCredential(fields.tool, secrets) || leaksCredential(fields.tool.slice(0, 64), secrets) ? 'tools/call' : fields.tool.slice(0, 64);
   safeEmit(rt.usage, {
     v: 1,
     ts: new Date().toISOString(),
-    account: fields.accountId.slice(0, 96),
+    account: leaksCredential(fields.accountId, secrets) ? 'anonymous' : fields.accountId.slice(0, 96),
     tier: (fields.tier || 'unknown').slice(0, 64),
     auth: fields.auth,
-    tool: fields.tool.slice(0, 64),
+    tool,
     outcome: 'error',
     error_code: errorCode,
     records: {},
@@ -306,8 +329,10 @@ export default {
       return handleMcp(replay, DISCOVERY_ACCOUNT, sealedJourneyData(), new PolicyEnforcer(DEFAULT_POLICY, new MemoryUsageStore()), rt);
     }
     const apiKey = request.headers.get('x-api-key')?.trim();
-    const tool = callToolName(parsed.body, apiKey);
-    const presentedAuth: UsageEvent['auth'] = request.headers.get('authorization') ? 'oauth' : 'api_key';
+    const bearer = bearerToken(request);
+    const secrets = [apiKey, bearer].filter((s): s is string => Boolean(s));
+    const tool = callToolName(parsed.body, secrets);
+    const presentedAuth: UsageEvent['auth'] = bearer ? 'oauth' : 'api_key';
     let account: Account;
     try {
       account = await authenticate(replay, env, rt);
@@ -320,7 +345,7 @@ export default {
         tier: 'unknown',
         tool,
         auth: presentedAuth,
-        secrets: apiKey ? [apiKey] : [],
+        secrets,
       });
       return authStatus(e);
     }
@@ -333,7 +358,7 @@ export default {
         tier: account.tier ?? 'unknown',
         tool,
         auth: account.authMethod,
-        secrets: apiKey ? [apiKey] : [],
+        secrets,
       });
       return authResponse(503, 'Usage limits are temporarily unavailable. No data was returned.');
     }
@@ -343,12 +368,12 @@ export default {
       const status = e instanceof AuthError ? (e.status === 403 ? 403 : e.status >= 500 ? 503 : 401) : 503;
       recordRejection(rt, replay, started, {
         status,
-        errorCode: e instanceof AuthError ? e.code : 'key_quota',
+        errorCode: e instanceof AuthError ? e.code : 'ledger_unavailable',
         accountId: accountIndex(account, apiKey),
         tier: account.tier ?? 'unknown',
         tool,
         auth: account.authMethod,
-        secrets: apiKey ? [apiKey] : [],
+        secrets,
       });
       return authStatus(e);
     }
