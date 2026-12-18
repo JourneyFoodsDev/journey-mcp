@@ -9,7 +9,7 @@ import type { Logger } from './logger.js';
 import type { Account } from './auth/account.js';
 import { backendPlan } from './auth/end-user.js';
 import type { Entity } from './policy/policy.js';
-import { classifyClient, type UsageEvent, type UsageSink } from './telemetry/usage-events.js';
+import { classifyClient, leaksCredential, type UsageEvent, type UsageSink } from './telemetry/usage-events.js';
 import {
   IngredientSchema,
   IngredientSummarySchema,
@@ -100,10 +100,14 @@ async function emitUsage(ctx: ToolContext, tool: string, started: number, outcom
       /* usage lookup is best effort */
     }
     const c = ctx.client?.() ?? {};
+    const secrets = [ctx.account.upstreamApiKey, ctx.account.appToken].filter((s): s is string => Boolean(s));
+    const rawUa = c.userAgent;
+    const userAgent = rawUa && !leaksCredential(rawUa, secrets) && !leaksCredential(rawUa.slice(0, 200), secrets) ? rawUa : undefined;
+    const accountId = leaksCredential(ctx.account.id, secrets) ? 'anonymous' : ctx.account.id;
     await ctx.usage.emit({
       v: 1,
       ts: new Date().toISOString(),
-      account: ctx.account.id,
+      account: accountId,
       tier: ctx.account.tier ?? 'default',
       auth: ctx.account.authMethod,
       tool,
@@ -113,9 +117,9 @@ async function emitUsage(ctx: ToolContext, tool: string, started: number, outcom
       withheld: t.withheld(),
       cap_used_max: Math.round(capMax * 1000) / 1000,
       ...(capEntity ? { cap_entity_max: capEntity } : {}),
-      client: classifyClient(c.name, c.userAgent),
+      client: classifyClient(c.name, userAgent),
       ...(c.version ? { client_version: c.version.slice(0, 40) } : {}),
-      ...(c.userAgent ? { user_agent: c.userAgent.slice(0, 200) } : {}),
+      ...(userAgent ? { user_agent: userAgent.slice(0, 200) } : {}),
       ...(ctx.account.agent ? { agent: `${ctx.account.agent.iss} ${ctx.account.agent.sub}`.slice(0, 180) } : {}),
       transport: ctx.transport ?? 'http',
       latency_ms: Date.now() - started,
