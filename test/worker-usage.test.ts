@@ -316,6 +316,22 @@ describe('USAGE_EVENTS analytics', () => {
     assertNoSecrets(points);
 
     points.length = 0;
+    const echoed = await worker.fetch(new Request(`${ORIGIN}/authorize?${q}`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        handle,
+        api_key: '',
+        decision: 'approve',
+        client_name: 'Sign-in expired Authorization error could not be verified',
+        redirect_host: 'Paste your Journey API key to continue',
+      }),
+    }), env, ctx);
+    expect(echoed.status).toBe(400);
+    expect(await echoed.text()).toContain('Sign-in expired');
+    expect(points[0].blobs?.[5]).toBe('missing_credentials');
+
+    points.length = 0;
     resetWorkerRuntimeForTests();
     const expired = await worker.fetch(new Request(`${ORIGIN}/authorize`, {
       method: 'POST',

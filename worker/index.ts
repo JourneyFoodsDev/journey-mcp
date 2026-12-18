@@ -502,14 +502,23 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
   return res;
 }
 
-/** Sign-in HTML does not carry AuthError.code. These phrases are the pages we return; the key check uses the stashed code. */
+function htmlSlot(page: string, pattern: RegExp): string {
+  return pattern.exec(page)?.[1] ?? '';
+}
+
+/**
+ * Sign-in HTML does not carry AuthError.code. The key check uses the stashed code.
+ * Page labels come only from `<title>` and the error alert. `client_name` and `redirect_host`
+ * are echoed elsewhere on the page and must not decide the code.
+ */
 function authorizeFailureCode(status: number, fields: { apiKey?: string; handle: string; page: string }): string {
-  if (fields.page.includes('Sign-in expired')) return 'sign_in_expired';
-  if (fields.page.includes('Paste your Journey API key to continue')) return 'missing_credentials';
-  if (fields.page.includes('Authorization error')) return 'authorization_error';
-  if (fields.page.includes('could not be verified')) return 'client_unverified';
-  if (status >= 500 || fields.page.includes('could not check that key')) return 'account_lookup_failed';
-  if (status === 401 || fields.page.includes('was not accepted')) return 'invalid_api_key';
+  const owned = `${htmlSlot(fields.page, /<title>([^<]*)<\/title>/i)}\n${htmlSlot(fields.page, /<div class="error"[^>]*>([^<]*)<\/div>/i)}`;
+  if (owned.includes('Sign-in expired')) return 'sign_in_expired';
+  if (owned.includes('Paste your Journey API key to continue')) return 'missing_credentials';
+  if (owned.includes('Authorization error')) return 'authorization_error';
+  if (owned.includes('could not be verified')) return 'client_unverified';
+  if (status >= 500 || owned.includes('could not check that key')) return 'account_lookup_failed';
+  if (status === 401 || owned.includes('was not accepted')) return 'invalid_api_key';
   if (!fields.handle) return 'sign_in_expired';
   if (!fields.apiKey) return 'missing_credentials';
   return 'auth_error';
