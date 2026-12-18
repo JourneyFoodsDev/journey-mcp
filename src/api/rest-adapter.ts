@@ -105,6 +105,15 @@ export function normalizeProduct(row: Record<string, unknown>, endpoint: string)
 
 const matches = (hay: string[], needle?: string) => !needle || hay.some((h) => h.toLowerCase().includes(needle.toLowerCase()));
 
+/** Master catalog is shared. A product row that names a company is returned only for that company. */
+function visibleToCaller(row: Record<string, unknown>, cred: Credential): boolean {
+  const mine = cred.endUser?.companyId?.trim();
+  const company = row.company && typeof row.company === 'object' ? (row.company as Record<string, unknown>) : undefined;
+  const theirs = str(row.companyId) ?? str(row.company_id) ?? (company ? str(company.id) ?? str(company.companyId) : null);
+  if (!mine || !theirs) return true;
+  return mine === theirs;
+}
+
 export class RestJourneyData implements JourneyData {
   readonly dev: JourneyHttpClient;
   readonly suppliers: JourneyHttpClient;
@@ -362,7 +371,8 @@ export class RestJourneyData implements JourneyData {
     const inner = payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? (payload.data as Record<string, unknown>) : payload;
     const rows = unwrap(inner);
     if (!Array.isArray(rows)) throw new UpstreamError('Product list returned an unexpected shape.', 502, ENDPOINTS.productList);
-    return { products: rows.slice(0, q.limit).map((r) => normalizeProduct(r as Record<string, unknown>, ENDPOINTS.productList)), total: num(inner?.total) };
+    const own = rows.filter((r) => r && typeof r === 'object' && visibleToCaller(r as Record<string, unknown>, cred));
+    return { products: own.slice(0, q.limit).map((r) => normalizeProduct(r as Record<string, unknown>, ENDPOINTS.productList)), total: num(inner?.total) };
   }
 
   async getProduct(id: string, cred: Credential): Promise<Product | null> {
@@ -373,6 +383,7 @@ export class RestJourneyData implements JourneyData {
     const row = unwrap(payload);
     if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
     const r = row as Record<string, unknown>;
+    if (!visibleToCaller(r, cred)) return null;
     const base = normalizeProduct({ _id: id, ...r }, endpoint);
     const ingredients = Array.isArray(r.ingredients)
       ? (r.ingredients as unknown[]).map((x) => (x && typeof x === 'object' ? (x as Record<string, unknown>) : { name: String(x) }))

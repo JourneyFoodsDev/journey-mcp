@@ -1,4 +1,4 @@
-import { CapExceededError, RateLimitError } from '../errors.js';
+import { AuthError, CapExceededError, RateLimitError } from '../errors.js';
 import { LIMITS_INFO_URL } from '../metadata.js';
 import { effectiveLimits, ENTITIES, type Entity, type EffectiveLimits, type PolicyConfig } from './policy.js';
 import type { UsageStore } from './usage-store.js';
@@ -16,6 +16,8 @@ export interface AdmitResult<T> {
  */
 export interface Enforcer {
   checkRate(account: Account): void | Promise<void>;
+  /** Reject an expired trial or exhausted call budget before any data tool runs. */
+  authorizeDataCall(account: Account): Promise<void>;
   assertCapacity(account: Account, entity: Entity): Promise<void>;
   admit<T>(account: Account, entity: Entity, items: T[], idOf: (t: T) => string): Promise<AdmitResult<T>>;
   capErrorFor(account: Account, detail: string): Error | Promise<Error>;
@@ -25,6 +27,8 @@ export interface Enforcer {
 /** Server-side data access policy: per-minute rate limits and lifetime distinct-record caps per account. */
 export class PolicyEnforcer implements Enforcer {
   private windows = new Map<string, number[]>();
+  /** Accounts already charged for this request object, so the tool path does not count the call twice. */
+  private charged = new WeakSet<Account>();
   /** Serialize admits per account so concurrent calls cannot overshoot a cap in one process. */
   private locks = new Map<string, Promise<unknown>>();
 
@@ -38,9 +42,39 @@ export class PolicyEnforcer implements Enforcer {
     return effectiveLimits(this.policy, account.tier, account.contractLimits, account.status);
   }
 
+  /** Trial window and call budget. Safe to call before the tool; checkRate will not charge again. */
+  async authorizeDataCall(account: Account): Promise<void> {
+    await this.assertTrial(account);
+    await this.consumeQuota(account);
+    this.charged.add(account);
+  }
+
+  private async assertTrial(account: Account): Promise<void> {
+    if (account.accessUntil !== undefined && this.now() > account.accessUntil) {
+      throw new AuthError('This Journey trial has ended.', 'key_revoked', 403);
+    }
+    if (account.trialWindowMs && this.store.assertWindow) {
+      const window = await this.store.assertWindow(account.id, account.trialStartedAt, account.trialWindowMs, this.now());
+      if (!window.ok) throw new AuthError('This Journey trial has ended.', 'key_revoked', 403);
+    }
+  }
+
+  private async consumeQuota(account: Account): Promise<void> {
+    if (account.callLimit == null || !this.store.consumeCall) return;
+    const call = await this.store.consumeCall(account.id, account.callLimit);
+    if (!call.allowed) throw new AuthError('This Journey API key is over its quota.', 'key_quota', 403);
+  }
+
   /** Sliding one-minute window. Throws RateLimitError when the account is over its tier's limit. */
-  checkRate(account: Account): void {
+  async checkRate(account: Account): Promise<void> {
+    await this.assertTrial(account);
+    if (!this.charged.has(account)) await this.consumeQuota(account);
     const limits = this.limitsFor(account);
+    if (this.store.hitRate) {
+      const hit = await this.store.hitRate(account.id, limits.requestsPerMinute, this.now());
+      if (!hit.allowed) throw new RateLimitError(hit.retryAfterSeconds);
+      return;
+    }
     const t = this.now();
     const arr = (this.windows.get(account.id) ?? []).filter((x) => t - x < 60_000);
     if (arr.length >= limits.requestsPerMinute) {
@@ -102,6 +136,29 @@ export class PolicyEnforcer implements Enforcer {
   async admit<T>(account: Account, entity: Entity, items: T[], idOf: (t: T) => string): Promise<AdmitResult<T>> {
     return this.withLock(account.id, async () => {
       const limits = this.limitsFor(account);
+      if (this.store.commitAdmission) {
+        const finite = (n: number) => (Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER);
+        const result = await this.store.commitAdmission(account.id, entity, items.map(idOf), {
+          entityLimit: finite(limits.lifetime[entity]),
+          totalLimit: finite(limits.lifetimeTotal),
+          groups: limits.groups.map((g) => ({ name: g.name, entities: g.entities, limit: g.limit })),
+        });
+        const pool = [...result.allowedIds];
+        const allowed: T[] = [];
+        for (const item of items) {
+          const idx = pool.indexOf(idOf(item));
+          if (idx >= 0) {
+            allowed.push(item);
+            pool.splice(idx, 1);
+          }
+        }
+        if (allowed.length === 0 && result.withheld > 0) {
+          if (result.blocked === 'group' && result.groupName) throw this.groupError(result.groupName, limits);
+          if (result.blocked === 'total') throw new CapExceededError('lifetime_records', 'This account has reached its lifetime record limit.');
+          throw this.capError(entity, limits);
+        }
+        return { allowed, withheld: result.withheld, remaining: Math.max(0, result.remaining) };
+      }
       const seen = await this.store.hasMany(account.id, entity, [...new Set(items.map(idOf))]);
       const seenCount = (await this.store.counts(account.id))[entity] ?? 0;
       const total = await this.totalSeen(account.id);

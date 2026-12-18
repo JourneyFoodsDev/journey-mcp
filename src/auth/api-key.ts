@@ -1,7 +1,7 @@
 import { AuthError } from '../errors.js';
 import type { Logger } from '../logger.js';
-import { fingerprint, type Account } from './account.js';
-import { allowanceOwner, parsePriceAccount, type PriceAccountIdentity } from './end-user.js';
+import { fingerprint, isInactiveStatus, isFreeTrial, FREE_TRIAL_CALL_LIMIT, FREE_TRIAL_WINDOW_MS, type Account } from './account.js';
+import { allowanceOwner, parsePriceAccount, readAccountQuota, type AccountQuota, type PriceAccountIdentity } from './end-user.js';
 
 export interface KeyLookupResponse {
   account_id: string;
@@ -9,12 +9,15 @@ export interface KeyLookupResponse {
   limits?: Account['contractLimits'];
 }
 
+/** A key Journey has confirmed. Anything else must not become a free-tier account. */
+const KEY_SHAPE = /^[A-Za-z0-9._~+\-=]{8,256}$/;
+
 /**
  * API key identity. The allowance belongs to the company or account, not the key.
  * The price feed GET /api/v1/account is checked first. A company id or account id there is the usage bucket,
  * so rotating or issuing another key for the same account does not reset caps.
- * Without a stable id, the bucket is a hash of the key (see the rollout note: the public account payload
- * is "key status and trial usage" and may not include one).
+ * Without a stable id, the bucket is a hash of the key (the public account payload is key status and trial
+ * usage and may not include one). A key is accepted only after Journey confirms it. Lookup errors fail closed.
  */
 export class ApiKeyResolver {
   private cache = new Map<string, { account: Account; until: number }>();
@@ -24,52 +27,68 @@ export class ApiKeyResolver {
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly ttlMs = 5 * 60_000,
     private readonly priceApiBaseUrl?: string,
+    private readonly devApiBaseUrl?: string,
+    private readonly timeoutMs = 15_000,
   ) {}
 
   async resolve(key: string, authMethod: Account['authMethod'] = 'api_key'): Promise<Account> {
-    const fp = fingerprint(key);
+    const trimmed = key.trim();
+    if (!KEY_SHAPE.test(trimmed)) {
+      throw new AuthError('The Journey API key is invalid.', 'invalid_api_key', 401);
+    }
+    const fp = fingerprint(trimmed);
     const hit = this.cache.get(fp);
     if (hit && hit.until > Date.now()) return hit.account;
-    const price = await this.lookupPrice(key, fp);
+
+    const price = await this.lookupPrice(trimmed, fp);
     let account: Account;
-    if (price?.stable) {
-      account = this.fromIdentity(price, key, authMethod);
+    if (price) {
+      account = this.finish(this.fromIdentity(price.identity, trimmed, authMethod), price.quota);
     } else if (this.lookupUrl) {
-      const res = await this.fetchImpl(this.lookupUrl, { headers: { 'x-api-key': key, Accept: 'application/json' } });
-      if (res.status === 401 || res.status === 403) throw new AuthError('The Journey API key is invalid or revoked.', 'invalid_api_key');
-      if (!res.ok) throw new AuthError(`Journey account lookup failed (${res.status}).`, 'account_lookup_failed');
-      const body = (await res.json()) as KeyLookupResponse;
-      const parsed = parsePriceAccount(body);
-      if (!body?.account_id && !parsed.stable) throw new AuthError('Journey account lookup returned no account.', 'account_lookup_failed');
-      const owner = allowanceOwner(parsed).id ?? body.account_id;
-      account = {
-        id: `acct:${owner}`,
-        tier: body.tier ?? parsed.tier ?? null,
-        status: parsed.status ?? null,
-        role: parsed.role ?? null,
-        userId: parsed.userId,
-        companyId: allowanceOwner(parsed).companyId ?? body.account_id,
-        authMethod,
-        scopes: ['journey:read'],
-        upstreamApiKey: key,
-        contractLimits: body.limits,
-      };
+      const looked = await this.lookupAccount(trimmed, authMethod);
+      account = this.finish(looked.account, looked.quota);
+    } else if (this.devApiBaseUrl) {
+      await this.probeDeveloperKey(trimmed, fp);
+      account = this.finish(
+        {
+          id: `key:${fp}`,
+          tier: null,
+          status: 'active',
+          authMethod,
+          scopes: ['journey:read'],
+          upstreamApiKey: trimmed,
+        },
+        undefined,
+      );
+    } else if (this.priceApiBaseUrl) {
+      throw new AuthError('The Journey API key is invalid or revoked.', 'invalid_api_key', 401);
     } else {
-      if (price && !price.stable) this.log.warn('price account response has no stable company or account id; usage stays on this key', { key_fp: fp });
-      else this.log.warn('api key lookup not configured; using default tier', { key_fp: fp });
-      account = {
-        id: `key:${fp}`,
-        tier: price?.tier ?? null,
-        status: price?.status ?? null,
-        role: price?.role ?? null,
-        userId: price?.userId,
-        authMethod,
-        scopes: ['journey:read'],
-        upstreamApiKey: key,
-      };
+      this.log.warn('api key verification is not configured', { key_fp: fp });
+      throw new AuthError('Journey could not verify this API key. No data was returned.', 'account_lookup_failed', 503);
     }
     this.cache.set(fp, { account, until: Date.now() + this.ttlMs });
     return account;
+  }
+
+  /** Apply inactive, quota, and free-trial rules. Never called for an unconfirmed key. */
+  private finish(account: Account, quota: AccountQuota | undefined): Account {
+    if (isInactiveStatus(account.status)) {
+      throw new AuthError('This Journey API key is inactive or revoked.', 'key_revoked', 403);
+    }
+    if (quota?.accessUntil !== undefined && quota.accessUntil <= Date.now()) {
+      throw new AuthError('This Journey trial has ended.', 'key_revoked', 403);
+    }
+    let callLimit = quota?.callLimit;
+    if (callLimit !== undefined && quota?.callsUsed !== undefined) callLimit = Math.max(0, callLimit - quota.callsUsed);
+    if (callLimit === 0) throw new AuthError('This Journey API key is over its quota.', 'key_quota', 403);
+    const trial = isFreeTrial(account.status, account.tier);
+    return {
+      ...account,
+      callLimit: callLimit ?? (trial ? FREE_TRIAL_CALL_LIMIT : undefined),
+      trialStartedAt: quota?.trialStartedAt,
+      trialWindowMs: trial ? FREE_TRIAL_WINDOW_MS : undefined,
+      accessUntil: quota?.accessUntil,
+    };
   }
 
   /** Never treat the API key itself as an account id. */
@@ -83,8 +102,9 @@ export class ApiKeyResolver {
 
   private fromIdentity(identity: PriceAccountIdentity, key: string, authMethod: Account['authMethod']): Account {
     const owner = allowanceOwner(identity);
+    const id = owner.id ? `acct:${owner.id}` : `key:${fingerprint(key)}`;
     return {
-      id: `acct:${owner.id}`,
+      id,
       tier: identity.tier ?? null,
       status: identity.status ?? null,
       role: identity.role ?? null,
@@ -96,17 +116,86 @@ export class ApiKeyResolver {
     };
   }
 
-  /** GET {price}/api/v1/account. Failures fall through; a bad price key must not block a developer key. */
-  private async lookupPrice(key: string, fp: string): Promise<PriceAccountIdentity | undefined> {
+  private async lookupAccount(key: string, authMethod: Account['authMethod']): Promise<{ account: Account; quota: AccountQuota }> {
+    const res = await this.verifiedFetch(this.lookupUrl!, key, 'key_lookup');
+    if (res.status === 401) throw new AuthError('The Journey API key is invalid or revoked.', 'invalid_api_key', 401);
+    if (res.status === 403 || res.status === 429) throw new AuthError('This Journey API key is inactive, revoked, or over its quota.', 'key_revoked', 403);
+    if (!res.ok) throw new AuthError(`Journey account lookup failed (${res.status}). No data was returned.`, 'account_lookup_failed', 503);
+    const body = (await res.json()) as KeyLookupResponse;
+    const parsed = this.sanitize(parsePriceAccount(body), key);
+    const quota = readAccountQuota(body);
+    if (!body?.account_id && !parsed.stable && !parsed.status && !parsed.tier && quota.callLimit === undefined) {
+      throw new AuthError('Journey account lookup returned no account.', 'account_lookup_failed', 401);
+    }
+    const owner = allowanceOwner(parsed).id ?? body.account_id;
+    if (!owner && !parsed.status && !parsed.tier && quota.callLimit === undefined) {
+      throw new AuthError('Journey account lookup returned no account.', 'account_lookup_failed', 401);
+    }
+    return {
+      quota,
+      account: {
+        id: owner ? `acct:${owner}` : `key:${fingerprint(key)}`,
+        tier: body.tier ?? parsed.tier ?? null,
+        status: parsed.status ?? null,
+        role: parsed.role ?? null,
+        userId: parsed.userId,
+        companyId: allowanceOwner(parsed).companyId ?? body.account_id,
+        authMethod,
+        scopes: ['journey:read'],
+        upstreamApiKey: key,
+        contractLimits: body.limits,
+      },
+    };
+  }
+
+  /**
+   * GET {price}/api/v1/account.
+   * 401/404 means this is not a price-feed key (a developer key may still be real).
+   * 403/429, 5xx, and network errors stop here. They never fall through to a free-tier account.
+   * Returns undefined only for a definitive "not a price key".
+   */
+  private async lookupPrice(key: string, fp: string): Promise<{ identity: PriceAccountIdentity; quota: AccountQuota } | undefined> {
     if (!this.priceApiBaseUrl) return undefined;
     const url = `${this.priceApiBaseUrl.replace(/\/+$/, '')}/api/v1/account`;
+    const res = await this.verifiedFetch(url, key, fp);
+    if (res.status === 401 || res.status === 404) return undefined;
+    if (res.status === 403 || res.status === 429) {
+      throw new AuthError('This Journey API key is inactive, revoked, or over its quota.', 'key_revoked', 403);
+    }
+    if (!res.ok) throw new AuthError(`Journey account lookup failed (${res.status}). No data was returned.`, 'account_lookup_failed', 503);
+    let body: unknown;
     try {
-      const res = await this.fetchImpl(url, { headers: { 'x-api-key': key, Accept: 'application/json' } });
-      if (!res.ok) return undefined;
-      return this.sanitize(parsePriceAccount(await res.json()), key);
+      body = await res.json();
+    } catch {
+      throw new AuthError('Journey account lookup returned an unreadable account. No data was returned.', 'account_lookup_failed', 503);
+    }
+    const identity = this.sanitize(parsePriceAccount(body), key);
+    const quota = readAccountQuota(body);
+    const confirmed = identity.stable || Boolean(identity.status || identity.tier) || quota.callLimit !== undefined;
+    if (!confirmed) throw new AuthError('Journey account lookup returned no account.', 'account_lookup_failed', 401);
+    return { identity, quota };
+  }
+
+  /** Developer API keys are active rows in dev_keys. A 200 confirms the key. The body is discarded. */
+  private async probeDeveloperKey(key: string, fp: string): Promise<void> {
+    const url = `${this.devApiBaseUrl!.replace(/\/+$/, '')}/ingredients/search?q=__journey_auth_probe__&limit=1`;
+    const res = await this.verifiedFetch(url, key, fp);
+    await res.body?.cancel().catch(() => undefined);
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      throw new AuthError('The Journey API key is invalid or revoked.', res.status === 403 ? 'key_revoked' : 'invalid_api_key', res.status === 403 ? 403 : 401);
+    }
+    if (!res.ok) throw new AuthError(`Journey account lookup failed (${res.status}). No data was returned.`, 'account_lookup_failed', 503);
+  }
+
+  private async verifiedFetch(url: string, key: string, fp: string): Promise<Response> {
+    try {
+      return await this.fetchImpl(url, {
+        headers: { 'x-api-key': key, Accept: 'application/json' },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
     } catch (e) {
-      this.log.warn('price account lookup failed', { key_fp: fp, error: (e as Error).message });
-      return undefined;
+      this.log.warn('api key verification failed', { key_fp: fp, error: (e as Error).message });
+      throw new AuthError('Journey could not verify this API key. No data was returned.', 'account_lookup_failed', 503);
     }
   }
 }

@@ -1,14 +1,14 @@
-# Journey AI MCP Server: food and CPG supplier, ingredient, commodity and novel ingredient price data for AI agents
+# Journey Foods MCP Server: food and CPG supplier, ingredient, commodity and novel ingredient price data for AI agents
 
 [![Journey MCP server](https://mcprush.com/badge/journey-ai-mcp/card.svg)](https://mcprush.com/to/journey-ai-mcp?ref=badge)
 
-**Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity and novel ingredient prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
+**Journey Foods** publishes the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server at [journeyfoods.io](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity and novel ingredient prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
 
 - Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP)
 - Local package: `npx -y @journeyfoods/mcp` (stdio)
 - Docs: [docs.journeyfoods.io](https://docs.journeyfoods.io) · Website: [journeyfoods.io](https://journeyfoods.io)
 
-Every tool is read-only. Journey AI never creates, changes or deletes data.
+Every tool is read-only. Journey never creates, changes or deletes data. Data tools require a Journey API key that Journey has confirmed, or a bearer token from `/oauth/sign-in` created only after that check. Discovery (`initialize`, `tools/list`, `/.well-known/*`, `/healthz`) returns no supplier, price, ingredient, product, or lab records.
 
 ## Get an API key
 
@@ -28,7 +28,7 @@ claude mcp add --transport http journey https://mcp.journeyfoods.io/mcp --header
 ```
 
 ### ChatGPT
-ChatGPT connectors use OAuth on the hosted server (`https://mcp.journeyfoods.io/mcp`). Dynamic client registration and PKCE S256 are enabled. The consent page asks for your Journey API key. Developer clients can keep sending that key in the `x-api-key` header.
+Open `https://mcp.journeyfoods.io/oauth/sign-in` and submit a Journey API key. The server checks that key with Journey before it issues a bearer token. An unknown or inactive key is rejected and no session is created. The session does not store the key. Developer clients can send the same key in the `x-api-key` header on `https://mcp.journeyfoods.io/mcp`; ingredient tools need that header because the developer API only accepts it. A made-up key is rejected before any supplier or price call.
 
 ### Cursor
 Add [`examples/cursor-mcp.json`](examples/cursor-mcp.json) to `.cursor/mcp.json` (hosted). For local use, use the `npx` block from the Claude Desktop example.
@@ -84,7 +84,7 @@ If a data source needs something this process does not have, the tool says what 
 | Supplier, Growth, Group, Startup | 2% of each data type (suppliers, ingredients, products, lab results) | 60 per minute |
 | Enterprise | Uncapped while the subscription is active or trialing | 300 per minute |
 
-When you reach a limit, the tool states the limit and points to the Journey AI docs at [journeyfoods.io/mcp](https://www.journeyfoods.io/mcp).
+When you reach a limit, the tool states the limit and points to the Journey docs at [journeyfoods.io/mcp](https://www.journeyfoods.io/mcp). On the hosted server those caps are stored in the AccountLedger Durable Object, so a later page cannot return more distinct suppliers than the plan allows.
 
 ## Configuration
 
