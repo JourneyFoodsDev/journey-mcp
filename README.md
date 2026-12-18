@@ -1,12 +1,14 @@
-# Journey AI MCP Server: food and CPG supplier, ingredient and commodity price data for AI agents
+# Journey MCP Server: food and CPG supplier, ingredient and commodity price data for AI agents
 
-**Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity reference prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
+**Journey** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity reference prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
 
 - Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP)
 - Local package: `npx -y @journeyfoods/mcp` (stdio)
 - Docs: [docs.journeyfoods.io](https://docs.journeyfoods.io) · Website: [journeyfoods.io](https://journeyfoods.io)
 
-Every tool is read-only. Journey AI never creates, changes or deletes data.
+Every tool is read-only. Journey never creates, changes or deletes data.
+
+Authentication is required. Send an active Journey API key in the `x-api-key` header, or an OAuth Bearer token. Requests without one of those credentials are rejected.
 
 ## Get an API key
 
@@ -26,7 +28,7 @@ claude mcp add --transport http journey https://mcp.journeyfoods.io/mcp --header
 ```
 
 ### ChatGPT
-ChatGPT connectors need OAuth sign-in, which is coming soon on the hosted server, along with a ChatGPT directory listing. Until then, use Journey AI from any of the clients below.
+ChatGPT connectors sign in with OAuth (Bearer token) on the hosted server. A ChatGPT directory listing is coming soon. You can also use Journey from any of the clients below.
 
 ### Cursor
 Add [`examples/cursor-mcp.json`](examples/cursor-mcp.json) to `.cursor/mcp.json` (hosted). For local use, use the `npx` block from the Claude Desktop example.
@@ -100,13 +102,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## Release
 
-Push a `v*` tag, such as `v0.2.1`, to publish that commit. [`.github/workflows/publish.yml`](.github/workflows/publish.yml) runs on GitHub Actions with Node 22:
+Push a `v*` tag, such as `v0.2.2`, to publish that commit. [`.github/workflows/publish.yml`](.github/workflows/publish.yml) runs on GitHub Actions with Node 22:
 
 ```bash
 npm ci && npm test && npm publish --provenance --access public
 ```
 
-The workflow uses npm Trusted Publishing (`permissions: id-token: write`). It does not use an `NPM_TOKEN`. Before the first tag, add this repository and `publish.yml` as a trusted publisher for `@journeyfoods/mcp` on npmjs.com. Tag the commit whose `package.json` version you want to ship (`v0.2.1` publishes `0.2.1`). `prepublishOnly` builds the package and runs the tests again before upload.
+The workflow uses npm Trusted Publishing (`permissions: id-token: write`). It does not use an `NPM_TOKEN`. Before the first tag, add this repository and `publish.yml` as a trusted publisher for `@journeyfoods/mcp` on npmjs.com. Tag the commit whose `package.json` version you want to ship (`v0.2.2` publishes `0.2.2`). `prepublishOnly` builds the package and runs the tests again before upload.
 
 ## License
 

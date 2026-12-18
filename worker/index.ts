@@ -114,7 +114,7 @@ function unauthorized(message = 'Authentication required. Send a Journey API key
     headers: {
       'content-type': 'application/json',
       'cache-control': 'no-store',
-      'www-authenticate': `Bearer realm="Journey AI", error="invalid_token", error_description="Sign in with OAuth or send a Journey API key in x-api-key. Get a free trial key at https://price.journeyfoods.io"${meta}`,
+      'www-authenticate': `Bearer realm="Journey", error="invalid_token", error_description="Sign in with OAuth or send a Journey API key in x-api-key. Get a free trial key at https://price.journeyfoods.io"${meta}`,
     },
   });
 }
@@ -144,7 +144,7 @@ function authResponse(status: number, message: string, resourceMetadata?: string
     headers: {
       'content-type': 'application/json',
       'cache-control': 'no-store',
-      'www-authenticate': `Bearer realm="Journey AI", error="${error}", error_description="Sign in with OAuth or send a verified Journey API key in x-api-key. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io"${meta}`,
+      'www-authenticate': `Bearer realm="Journey", error="${error}", error_description="Sign in with OAuth or send a verified Journey API key in x-api-key. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io"${meta}`,
     },
   });
 }
@@ -397,7 +397,7 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
   if (request.method === 'GET' && url.pathname === '/healthz') return Response.json({ ok: true });
   if (request.method === 'GET' && url.pathname === '/') {
     return Response.json({
-      name: 'Journey AI',
+      name: 'Journey',
       mcp: `${url.origin}/mcp`,
       auth: ['api_key', 'oauth'],
       oauth: { protected_resource_metadata: resourceMetadataUrl(mcpResource(env)), authorization_server: `${url.origin}/.well-known/oauth-authorization-server` },

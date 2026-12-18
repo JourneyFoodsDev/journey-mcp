@@ -9,7 +9,7 @@ import { buildRuntime } from './runtime.js';
 import { createHttpApp } from './http.js';
 import { createMcpServer, SERVER_INFO } from './server.js';
 
-const HELP = `journey-mcp: Journey AI MCP server (food and CPG supplier, ingredient and commodity price data)
+const HELP = `journey-mcp: Journey MCP server (food and CPG supplier, ingredient and commodity price data)
 
 Usage:
   npx -y @journeyfoods/mcp            Run over stdio (for Claude Desktop, Cursor, VS Code and other MCP clients)

@@ -42,8 +42,8 @@ export interface SignInPageOptions {
 
 export function signInPage(o: SignInPageOptions): string {
   return layout(
-    'Connect to Journey AI',
-    `<h1>Connect ${escapeHtml(o.clientName)} to Journey AI</h1>
+    'Connect to Journey',
+    `<h1>Connect ${escapeHtml(o.clientName)} to Journey</h1>
 <p>Paste your Journey API key to let <strong>${escapeHtml(o.clientName)}</strong> use Journey's food, ingredient, supplier and price tools for your account.</p>
 ${o.error ? `<div class="error" role="alert">${escapeHtml(o.error)}</div>` : ''}
 <form method="post" action="/authorize" autocomplete="off">
