@@ -6,6 +6,8 @@ import { createMcpServer } from '../src/server.js';
 import { publicDiscovery, SERVER_CARD } from '../src/metadata.js';
 import { readSecretBinding } from '../src/auth/end-user.js';
 import { AuthError } from '../src/errors.js';
+import { fingerprint } from '../src/auth/account.js';
+import { classifyClient, safeEmit, usageWithAnalytics, type AnalyticsEngineDataset, type UsageEvent, type UsageSink } from '../src/telemetry/usage-events.js';
 import { DISCOVERY_ACCOUNT, isDiscoveryRpc, sealedJourneyData } from '../src/auth/discovery.js';
 import { completeSignIn, signInPage } from '../src/auth/sign-in.js';
 import { KvSessionStore, type SessionStore } from '../src/auth/sessions.js';
@@ -46,7 +48,8 @@ export interface WorkerEnv {
   OAUTH_KV?: unknown;
   MCP_OBJECT?: unknown;
   ACCOUNT_LEDGER?: unknown;
-  USAGE_EVENTS?: unknown;
+  /** Analytics Engine dataset `journey_mcp_usage`. Writes are best-effort and never required for a tool call. */
+  USAGE_EVENTS?: AnalyticsEngineDataset;
   FIREBASE_WEB_API_KEY?: unknown;
   JOURNEY_PRICE_API_KEY?: unknown;
   SESSION_SECRET?: unknown;
@@ -83,10 +86,19 @@ export async function loadWorkerConfig(env: WorkerEnv) {
   return loadConfig(proc);
 }
 
-let runtimePromise: Promise<ReturnType<typeof buildRuntime>> | undefined;
+type WorkerRuntime = Omit<ReturnType<typeof buildRuntime>, 'usage'> & { usage?: UsageSink };
 
-function runtime(env: WorkerEnv) {
-  runtimePromise ??= loadWorkerConfig(env).then((cfg) => buildRuntime(cfg, createLogger('info', (line) => console.log(line))));
+let runtimePromise: Promise<WorkerRuntime> | undefined;
+
+function runtime(env: WorkerEnv): Promise<WorkerRuntime> {
+  if (!runtimePromise) {
+    runtimePromise = loadWorkerConfig(env).then((cfg) => {
+      const log = createLogger('info', (line) => console.log(line));
+      const rt = buildRuntime(cfg, log);
+      // Tool calls already emit through rt.usage. Attach Analytics Engine when the binding is present.
+      return { ...rt, usage: usageWithAnalytics(rt.usage, env.USAGE_EVENTS, log) };
+    });
+  }
   return runtimePromise;
 }
 
@@ -143,7 +155,58 @@ async function authenticate(request: Request, env: WorkerEnv, rt: Awaited<Return
     return session;
   }
   if (!apiKey) throw new AuthError('Authentication required. Send a verified Journey API key in the x-api-key header.', 'missing_credentials', 401);
+  // Fail closed on every hosted request. Local stdio uses resolveLocalOperator and must not be used here.
   return rt.keys.resolve(apiKey);
+}
+
+function accountIndex(account: Account | undefined, apiKey: string | undefined): string {
+  if (account?.id && (!apiKey || !account.id.includes(apiKey))) return account.id.slice(0, 96);
+  if (apiKey) return `key:${fingerprint(apiKey)}`;
+  return 'anonymous';
+}
+
+function callToolName(body: unknown, apiKey?: string): string {
+  if (!body || typeof body !== 'object') return 'tools/call';
+  const rec = body as { method?: unknown; params?: { name?: unknown } };
+  const method = typeof rec.method === 'string' ? rec.method : '';
+  if (method === 'tools/call' && typeof rec.params?.name === 'string') {
+    const name = rec.params.name.trim().slice(0, 64);
+    if (name && (!apiKey || !name.includes(apiKey))) return name;
+  }
+  if (method && (!apiKey || !method.includes(apiKey))) return method.slice(0, 64);
+  return 'tools/call';
+}
+
+/** Auth and quota rejections never reach a tool handler, so they are recorded here. Failures are ignored. */
+function recordRejection(
+  rt: { usage?: UsageSink },
+  request: Request,
+  started: number,
+  fields: { status: number; errorCode: string; accountId: string; tier: string; tool: string; auth: UsageEvent['auth']; secrets?: string[] },
+): void {
+  const secrets = (fields.secrets ?? []).filter((s) => s.length > 0);
+  const rawUa = request.headers.get('user-agent') ?? undefined;
+  const ua = rawUa && secrets.some((s) => rawUa.includes(s)) ? undefined : rawUa;
+  let errorCode = fields.errorCode.slice(0, 64);
+  if (secrets.some((s) => errorCode.includes(s))) errorCode = 'auth_error';
+  safeEmit(rt.usage, {
+    v: 1,
+    ts: new Date().toISOString(),
+    account: fields.accountId.slice(0, 96),
+    tier: (fields.tier || 'unknown').slice(0, 64),
+    auth: fields.auth,
+    tool: fields.tool.slice(0, 64),
+    outcome: 'error',
+    error_code: errorCode,
+    records: {},
+    withheld: 0,
+    cap_used_max: 0,
+    client: classifyClient(undefined, ua),
+    ...(ua ? { user_agent: ua.slice(0, 200) } : {}),
+    transport: 'worker',
+    latency_ms: Math.max(0, Date.now() - started),
+    http_status: fields.status,
+  });
 }
 
 async function handleMcp(request: Request, account: Account, data: JourneyData, enforcer: PolicyEnforcer, rt: Awaited<ReturnType<typeof runtime>>): Promise<Response> {
@@ -207,7 +270,27 @@ export default {
         const value = form?.get('api_key');
         apiKey = typeof value === 'string' ? value : undefined;
       }
-      return completeSignIn(apiKey, { resolve: (key) => rt.keys.resolve(key), sessions: sessionsOf(env) });
+      const started = Date.now();
+      const res = await completeSignIn(apiKey, { resolve: (key) => rt.keys.resolve(key), sessions: sessionsOf(env) });
+      if (res.status >= 400) {
+        let errorCode = 'invalid_api_key';
+        try {
+          const body = await res.clone().json() as { error?: unknown };
+          if (typeof body.error === 'string' && (!apiKey || !body.error.includes(apiKey))) errorCode = body.error.slice(0, 64);
+        } catch {
+          /* the status is enough when the body is not JSON */
+        }
+        recordRejection(rt, request, started, {
+          status: res.status,
+          errorCode,
+          accountId: accountIndex(undefined, apiKey),
+          tier: 'unknown',
+          tool: 'oauth/sign-in',
+          auth: 'api_key',
+          secrets: apiKey ? [apiKey] : [],
+        });
+      }
+      return res;
     }
     // Discovery paths return no Journey records. Data tools are under POST /mcp.
     if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });
@@ -217,21 +300,56 @@ export default {
     const parsed = await readJson(request);
     if (!parsed) return unauthorized('The MCP request body must be JSON. No data was returned.');
     const replay = new Request(request.url, { method: 'POST', headers: request.headers, body: parsed.raw });
+    const started = Date.now();
     const rt = await runtime(env);
     if (isDiscoveryRpc(parsed.body)) {
       return handleMcp(replay, DISCOVERY_ACCOUNT, sealedJourneyData(), new PolicyEnforcer(DEFAULT_POLICY, new MemoryUsageStore()), rt);
     }
+    const apiKey = request.headers.get('x-api-key')?.trim();
+    const tool = callToolName(parsed.body, apiKey);
+    const presentedAuth: UsageEvent['auth'] = request.headers.get('authorization') ? 'oauth' : 'api_key';
     let account: Account;
     try {
       account = await authenticate(replay, env, rt);
     } catch (e) {
+      const status = e instanceof AuthError ? (e.status === 403 ? 403 : e.status >= 500 ? 503 : 401) : 503;
+      recordRejection(rt, replay, started, {
+        status,
+        errorCode: e instanceof AuthError ? e.code : 'account_lookup_failed',
+        accountId: accountIndex(undefined, apiKey),
+        tier: 'unknown',
+        tool,
+        auth: presentedAuth,
+        secrets: apiKey ? [apiKey] : [],
+      });
       return authStatus(e);
     }
     const enforcer = ledgerEnforcer(env, rt.policy);
-    if (!enforcer) return authResponse(503, 'Usage limits are temporarily unavailable. No data was returned.');
+    if (!enforcer) {
+      recordRejection(rt, replay, started, {
+        status: 503,
+        errorCode: 'ledger_unavailable',
+        accountId: accountIndex(account, apiKey),
+        tier: account.tier ?? 'unknown',
+        tool,
+        auth: account.authMethod,
+        secrets: apiKey ? [apiKey] : [],
+      });
+      return authResponse(503, 'Usage limits are temporarily unavailable. No data was returned.');
+    }
     try {
       await enforcer.authorizeDataCall(account);
     } catch (e) {
+      const status = e instanceof AuthError ? (e.status === 403 ? 403 : e.status >= 500 ? 503 : 401) : 503;
+      recordRejection(rt, replay, started, {
+        status,
+        errorCode: e instanceof AuthError ? e.code : 'key_quota',
+        accountId: accountIndex(account, apiKey),
+        tier: account.tier ?? 'unknown',
+        tool,
+        auth: account.authMethod,
+        secrets: apiKey ? [apiKey] : [],
+      });
       return authStatus(e);
     }
     return handleMcp(replay, account, rt.data, enforcer, rt);
