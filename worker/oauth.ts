@@ -103,7 +103,15 @@ async function handleAuthorize(request: Request, env: any, deps: OAuthDeps<any>)
   try {
     account = await deps.resolveKey(env, apiKey);
   } catch (e) {
-    if (e instanceof AuthError) return retry('That Journey API key was not accepted. Check it and try again.', 401);
+    if (e instanceof AuthError) {
+      const status = e.status === 403 ? 403 : e.status >= 500 ? 503 : 401;
+      const message = status === 503
+        ? 'Journey could not check that key right now. Try again in a minute.'
+        : status === 403
+          ? 'That Journey API key is inactive, revoked, or over its quota.'
+          : 'That Journey API key was not accepted. Check it and try again.';
+      return retry(message, status);
+    }
     console.log(JSON.stringify({ event: 'oauth_key_check_failed', error: e instanceof Error ? e.name : 'unknown' }));
     return retry('Journey could not check that key right now. Try again in a minute.', 503);
   }
@@ -130,11 +138,11 @@ export function createOAuthProvider<Env>(env: Env, deps: OAuthDeps<Env>) {
         const apiKey = (ctx?.props as Partial<GrantProps> | undefined)?.apiKey;
         if (typeof apiKey !== 'string' || !apiKey) {
           // Grants from the retired Firebase-session build carry no API key. Ask the client to sign in again.
-          return new Response(JSON.stringify({ error: 'invalid_token', error_description: 'Sign in to Journey AI again.' }), {
+          return new Response(JSON.stringify({ error: 'invalid_token', error_description: 'Sign in to Journey again.' }), {
             status: 401,
             headers: {
               'content-type': 'application/json',
-              'www-authenticate': `Bearer realm="Journey AI", error="invalid_token", resource_metadata="${resourceMetadataUrl(resource)}"`,
+              'www-authenticate': `Bearer realm="Journey", error="invalid_token", resource_metadata="${resourceMetadataUrl(resource)}"`,
             },
           });
         }
@@ -174,7 +182,7 @@ export function createOAuthProvider<Env>(env: Env, deps: OAuthDeps<Env>) {
       authorization_servers: [new URL(resource).origin],
       scopes_supported: SCOPES,
       bearer_methods_supported: ['header'],
-      resource_name: 'Journey AI',
+      resource_name: 'Journey',
       resource_documentation: 'https://journeyfoods.io/mcp',
     },
   });

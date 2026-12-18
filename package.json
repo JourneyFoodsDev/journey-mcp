@@ -1,7 +1,7 @@
 {
   "name": "@journeyfoods/mcp",
-  "version": "0.2.1",
-  "description": "Journey AI MCP server: food and CPG supplier, ingredient and commodity price data for AI agents (Claude, ChatGPT, Cursor and other MCP clients).",
+  "version": "0.2.2",
+  "description": "Journey MCP server: food and CPG supplier, ingredient and commodity price data for AI agents (Claude, ChatGPT, Cursor and other MCP clients).",
   "type": "module",
   "bin": {
     "journey-mcp": "dist/cli.js"
@@ -23,6 +23,7 @@
     "start": "node dist/cli.js --http",
     "start:stdio": "node dist/cli.js",
     "test": "vitest run",
+    "demo:agent-credentials": "AGENT_CREDENTIALS_DEMO=1 vitest run test/agent-credentials.worker.test.ts --reporter=verbose",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepublishOnly": "npm run build && npm test"
   },

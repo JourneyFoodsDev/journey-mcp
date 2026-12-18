@@ -295,4 +295,24 @@ describe('RestJourneyData', () => {
     expect(JSON.stringify(p)).not.toContain('12.99');
     expect(JSON.stringify(p)).not.toMatch(/"price"/);
   });
+
+  it('hides product rows that belong to another company', async () => {
+    const own = 'a'.repeat(24);
+    const other = 'b'.repeat(24);
+    const d = new RestJourneyData(loadConfig(env), silentLogger, mockFetch({
+      'app.example.test/api/v1/product/product-list': { code: 200, data: { data: [
+        { _id: own, name: 'Mine', companyId: 'co-1' },
+        { _id: other, name: 'Theirs', companyId: 'co-2' },
+      ], total: 2 } },
+      ['app.example.test/api/v1/product/product-detail/' + other]: { data: { name: 'Theirs', companyId: 'co-2' } },
+    }));
+    const cred = { endUser: { companyId: 'co-1' } };
+    const r = await d.searchProducts({ page: 1, limit: 10 }, cred);
+    expect(r.products.map((p) => p.name)).toEqual(['Mine']);
+    expect(r.total).toBe(1);
+    expect(await d.getProduct(other, cred)).toBeNull();
+    const signedIn = await d.searchProducts({ page: 1, limit: 10 }, { appToken: 'tok', endUser: { companyId: 'co-1' } });
+    expect(signedIn.products.map((p) => p.name)).toEqual(['Mine']);
+    expect(signedIn.total).toBe(1);
+  });
 });

@@ -64,7 +64,7 @@ export const LabResultSchema = z.object({
   pdf_url: z.string().nullable().optional(),
   pdf_available: z.boolean().optional(),
 });
-export type LabResult = z.infer<typeof LabResultSchema>;
+export type LabResult = z.infer<typeof LabResultSchema> & { company_id?: string };
 export type LabSubjectType = 'product' | 'ingredient' | 'supplier' | 'company';
 export interface LabLookupOptions {
   subjectType?: LabSubjectType;
@@ -110,6 +110,8 @@ export const ProductSummarySchema = z.object({
   sub_category: z.string().nullable().optional(),
   brand: z.string().nullable().optional(),
   updated_at: z.string().nullable().optional(),
+  /** Owning company. Agent calls only return the agent's own company. */
+  company_id: z.string().optional(),
 });
 export type ProductSummary = z.infer<typeof ProductSummarySchema>;
 
