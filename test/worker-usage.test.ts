@@ -282,4 +282,49 @@ describe('USAGE_EVENTS analytics', () => {
     expect(points[0].doubles?.[9]).toBe(0);
     assertNoSecrets(points, [access, 'not-a-real-journey-key']);
   });
+
+  it('labels sign-in failures with the key-check code, not the shared HTTP status', async () => {
+    const points: Point[] = [];
+    const env = { ...baseEnv(points), MCP_RESOURCE: `${ORIGIN}/mcp`, OAUTH_KV: new MemoryKV() };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/v1/account')) {
+        return Response.json({ data: { companyId: 'co-quota', status: 'active', tier: 'explore', callLimit: 1, callsUsed: 1 } });
+      }
+      return new Response('{}', { status: 401 });
+    }) as typeof fetch;
+    const registered = await worker.fetch(new Request(`${ORIGIN}/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_name: 'Claude', redirect_uris: [CALLBACK], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }),
+    }), env, ctx);
+    const client = (await registered.json()) as { client_id?: string };
+    const verifier = randomBytes(32).toString('base64url');
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const q = new URLSearchParams({ response_type: 'code', client_id: client.client_id!, redirect_uri: CALLBACK, state: 'st1', code_challenge: challenge, code_challenge_method: 'S256', resource: `${ORIGIN}/mcp` });
+    const page = await worker.fetch(new Request(`${ORIGIN}/authorize?${q}`), env, ctx);
+    const html = await page.text();
+    const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? '';
+    const cookie = page.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    const overQuota = await worker.fetch(new Request(`${ORIGIN}/authorize?${q}`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ handle, api_key: KEY, decision: 'approve', client_name: 'Claude', redirect_host: 'claude.ai' }),
+    }), env, ctx);
+    expect(overQuota.status).toBe(403);
+    expect(points[0].blobs?.[5]).toBe('key_quota');
+    expect(points[0].doubles?.[9]).toBe(403);
+    assertNoSecrets(points);
+
+    points.length = 0;
+    resetWorkerRuntimeForTests();
+    const expired = await worker.fetch(new Request(`${ORIGIN}/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ api_key: KEY, decision: 'approve' }),
+    }), env, ctx);
+    expect(expired.status).toBe(400);
+    expect(points[0].blobs?.[5]).toBe('sign_in_expired');
+    expect(points[0].indexes).toEqual(['anonymous']);
+    assertNoSecrets(points);
+  });
 });

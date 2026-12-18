@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { loadConfig } from '../src/config.js';
 import { createLogger } from '../src/logger.js';
@@ -253,6 +254,15 @@ function recordRejection(
   });
 }
 
+/** AuthError.code from the sign-in key check. The HTML page collapses quota and revocation into one 403. */
+const signInFailure = new AsyncLocalStorage<{ code?: string }>();
+
+function noteSignInFailure(e: unknown): void {
+  const slot = signInFailure.getStore();
+  if (!slot || slot.code) return;
+  slot.code = e instanceof AuthError ? e.code : 'account_lookup_failed';
+}
+
 async function emitRejection(env: WorkerEnv, request: Request, started: number, fields: Parameters<typeof recordRejection>[3]): Promise<void> {
   try {
     recordRejection(await runtime(env), request, started, fields);
@@ -465,7 +475,17 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
     }
   }
   if (!env.OAUTH_KV) return Response.json({ error: 'not_found' }, { status: 404 });
-  const provider = createOAuthProvider(env, { serveMcp, resolveKey: async (e, key) => (await runtime(e)).keys.resolve(key) });
+  const provider = createOAuthProvider(env, {
+    serveMcp,
+    resolveKey: async (e, key) => {
+      try {
+        return await (await runtime(e)).keys.resolve(key);
+      } catch (err) {
+        noteSignInFailure(err);
+        throw err;
+      }
+    },
+  });
   // Some clients probe the root form of RFC 9728 metadata; serve the same document as the /mcp form.
   if (url.pathname === '/.well-known/oauth-protected-resource') {
     const canonical = new URL(resourceMetadataUrl(mcpResource(env)));
@@ -482,23 +502,45 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
   return res;
 }
 
+/** Sign-in HTML does not carry AuthError.code. These phrases are the pages we return; the key check uses the stashed code. */
+function authorizeFailureCode(status: number, fields: { apiKey?: string; handle: string; page: string }): string {
+  if (fields.page.includes('Sign-in expired')) return 'sign_in_expired';
+  if (fields.page.includes('Paste your Journey API key to continue')) return 'missing_credentials';
+  if (fields.page.includes('Authorization error')) return 'authorization_error';
+  if (fields.page.includes('could not be verified')) return 'client_unverified';
+  if (status >= 500 || fields.page.includes('could not check that key')) return 'account_lookup_failed';
+  if (status === 401 || fields.page.includes('was not accepted')) return 'invalid_api_key';
+  if (!fields.handle) return 'sign_in_expired';
+  if (!fields.apiKey) return 'missing_credentials';
+  return 'auth_error';
+}
+
 async function recordProviderRejection(env: WorkerEnv, request: Request, res: Response, started: number, peeked: Request | undefined): Promise<void> {
   const url = new URL(request.url);
   if (url.pathname === '/authorize') {
     let apiKey: string | undefined;
+    let handle = '';
     try {
       const form = await peeked?.formData();
       const value = form?.get('api_key');
       apiKey = typeof value === 'string' ? value.trim() || undefined : undefined;
+      handle = String(form?.get('handle') ?? '');
     } catch {
       apiKey = undefined;
     }
     const secrets = apiKey ? [apiKey] : [];
-    const errorCode = res.status >= 500 ? 'account_lookup_failed' : res.status === 403 ? 'key_revoked' : res.status === 401 ? 'invalid_api_key' : 'missing_credentials';
+    const noted = signInFailure.getStore()?.code;
+    let page = '';
+    try {
+      page = await res.clone().text();
+    } catch {
+      page = '';
+    }
+    const errorCode = noted ?? authorizeFailureCode(res.status, { apiKey, handle, page });
     await emitRejection(env, request, started, {
       status: res.status,
       errorCode,
-      accountId: accountIndex(undefined, apiKey),
+      accountId: accountIndex(undefined, noted ? apiKey : undefined),
       tier: 'unknown',
       tool: 'oauth/sign-in',
       auth: 'api_key',
@@ -536,6 +578,6 @@ async function recordProviderRejection(env: WorkerEnv, request: Request, res: Re
 export default {
   async fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
     const fallbackCtx = ctx ?? ({ waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext);
-    return withCors(await route(request, env, fallbackCtx), request);
+    return signInFailure.run({}, async () => withCors(await route(request, env, fallbackCtx), request));
   },
 };
