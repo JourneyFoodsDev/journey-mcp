@@ -224,7 +224,7 @@ describe('worker agent credentials', () => {
     expect(key.body.result?.tools?.length).toBe(10);
     const root = await worker.fetch(new Request(`${ORIGIN}/`), demoEnv, ctx);
     const info = await root.json() as { name?: string; auth?: string[] };
-    expect(info).toMatchObject({ name: 'Journey AI', auth: ['api_key', 'oauth'] });
+    expect(info).toMatchObject({ name: 'Journey', auth: ['api_key', 'oauth'] });
     expect(JSON.stringify(info)).not.toContain('wag');
     note('x-api-key tools/list -> 200 (10 tools); info page unchanged');
     expect(hosts.every((host) => host === 'upstream.example.test')).toBe(true);

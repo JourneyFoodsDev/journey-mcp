@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (2026-12-18)
+- User-facing name is Journey, from Journey Foods. The MCP protocol name stays `journey-ai`, the npm package stays `@journeyfoods/mcp`, and the registry name stays `io.journeyfoods/journey-ai`.
 - Hosted MCP tool calls, and auth or quota rejections, write one data point to the `USAGE_EVENTS` Analytics Engine dataset `journey_mcp_usage`. `x-api-key` and OAuth bearer calls both write. The account index is an account id or a key hash. API keys, bearer tokens, and key prefixes are not stored. A Durable Object failure is recorded as `ledger_unavailable`, separate from `key_quota`. A missing binding or a failed write does not fail the call.
 - Local stdio startup keeps running when account verification times out or returns 5xx. A missing, invalid, or revoked key still exits. The hosted Worker still fails closed on every request.
 - Hosted data tools fail closed unless Journey confirms the `x-api-key`, OAuth sign-in key, or per-agent grant. Unknown keys return 401, inactive or over-quota keys return 403, and a verification timeout returns 503. Trial call limits and distinct-supplier caps are stored in the `AccountLedger` Durable Object. Local stdio still starts when that check cannot be reached. Product rows that name another company are not returned.
