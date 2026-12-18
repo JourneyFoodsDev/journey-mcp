@@ -67,9 +67,10 @@ export function createHttpApp(deps: HttpDeps) {
 
   const challenge = (res: Response, err: AuthError) => {
     const scope = cfg.oauth.requiredScope;
-    const errCode = err.code === 'insufficient_scope' ? 'insufficient_scope' : 'invalid_token';
+    const status = err.code === 'insufficient_scope' || err.status === 403 ? 403 : err.status >= 500 ? 503 : 401;
+    const errCode = err.code === 'insufficient_scope' ? 'insufficient_scope' : err.code || 'invalid_token';
     res
-      .status(err.code === 'insufficient_scope' ? 403 : 401)
+      .status(status)
       .set('WWW-Authenticate', `Bearer resource_metadata="${metadataUrl}", scope="${scope}"${err.code === 'missing_credentials' ? '' : `, error="${errCode}"`}`)
       .json({ error: err.code, message: err.message });
   };
@@ -106,6 +107,18 @@ export function createHttpApp(deps: HttpDeps) {
 
   app.post('/mcp', authenticate, async (req, res) => {
     const account = req.journeyAccount!;
+    const method = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as { method?: unknown }).method : undefined;
+    const batched = Array.isArray(req.body) && req.body.some((m) => m && typeof m === 'object' && (m as { method?: unknown }).method === 'tools/call');
+    if (method === 'tools/call' || batched) {
+      try {
+        await deps.enforcer.authorizeDataCall(account);
+      } catch (e) {
+        if (e instanceof AuthError) return challenge(res, e);
+        log.error('auth failure', { error: (e as Error).message });
+        res.status(503).json({ error: 'auth_unavailable', message: 'Authentication is temporarily unavailable. No data was returned.' });
+        return;
+      }
+    }
     const ua = req.get('user-agent') ?? undefined;
     // Clients that send their MCP clientInfo name on every request (x-mcp-client-name is non-standard) are labelled by it.
     const clientName = req.get('x-mcp-client-name') ?? undefined;

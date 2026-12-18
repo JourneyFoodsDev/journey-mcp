@@ -6,6 +6,8 @@ import { createMcpServer } from '../src/server.js';
 import { readSecretBinding } from '../src/auth/end-user.js';
 import type { Account } from '../src/auth/account.js';
 import { AuthError } from '../src/errors.js';
+import { DurableLedgerStore, isLedgerNamespace } from '../src/policy/durable-ledger.js';
+import { PolicyEnforcer } from '../src/policy/enforcer.js';
 import { accountFromAgentToken, isAgentAccessToken, maybeIssueAgentToken } from './agent-grant.js';
 import { createOAuthProvider, mcpResource, resourceMetadataUrl } from './oauth.js';
 export { AccountLedger, JourneyMcp } from './durable-objects.js';
@@ -88,6 +90,11 @@ function runtime(env: WorkerEnv) {
   return runtimePromise;
 }
 
+/** Tests replace the cached resolver. Production isolates keep one runtime. */
+export function resetWorkerRuntimeForTests(): void {
+  runtimePromise = undefined;
+}
+
 function unauthorized(message = 'Authentication required. Send a Journey API key in the x-api-key header.', resourceMetadata?: string): Response {
   const meta = resourceMetadata ? `, resource_metadata="${resourceMetadata}"` : '';
   return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message }, id: null }), {
@@ -109,6 +116,37 @@ export const CORS_HEADERS: Record<string, string> = {
   'access-control-max-age': '86400',
 };
 
+function authStatus(e: unknown, resourceMetadata?: string): Response {
+  if (e instanceof AuthError) {
+    const status = e.code === 'insufficient_scope' || e.status === 403 ? 403 : e.status >= 500 ? 503 : 401;
+    return authResponse(status, e.message, resourceMetadata);
+  }
+  return authResponse(503, 'Authentication is temporarily unavailable. No data was returned.', resourceMetadata);
+}
+
+function authResponse(status: number, message: string, resourceMetadata?: string): Response {
+  const meta = resourceMetadata ? `, resource_metadata="${resourceMetadata}"` : '';
+  return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code: status === 403 ? -32003 : status >= 500 ? -32000 : -32001, message }, id: null }), {
+    status,
+    headers: {
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+      'www-authenticate': `Bearer realm="Journey AI", error="${status === 403 ? 'insufficient_scope' : 'invalid_token'}", error_description="Sign in with OAuth or send a verified Journey API key in x-api-key. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io"${meta}`,
+    },
+  });
+}
+
+function ledgerEnforcer(env: WorkerEnv, policy: Awaited<ReturnType<typeof runtime>>['policy']): PolicyEnforcer | undefined {
+  if (!isLedgerNamespace(env.ACCOUNT_LEDGER)) return undefined;
+  return new PolicyEnforcer(policy, new DurableLedgerStore(env.ACCOUNT_LEDGER));
+}
+
+/** Data tools are tools/call. initialize and tools/list stay behind auth and return no Journey records. */
+function isDataRpc(body: unknown): boolean {
+  const msgs = Array.isArray(body) ? body : [body];
+  return msgs.some((m) => Boolean(m && typeof m === 'object' && (m as { method?: unknown }).method === 'tools/call'));
+}
+
 function withCors(response: Response, request: Request): Response {
   const url = new URL(request.url);
   // The sign-in page is a top-level page, not an API.
@@ -118,16 +156,35 @@ function withCors(response: Response, request: Request): Response {
   return out;
 }
 
-/** One MCP request for an already resolved account. API keys and agent tokens both end here. */
+/** One MCP request for an already resolved account. API keys, OAuth grants, and agent tokens all end here. */
 export async function serveMcpAccount(request: Request, env: WorkerEnv, account: Account): Promise<Response> {
   if (request.method !== 'POST') {
     return Response.json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed. This server is stateless; use POST.' }, id: null }, { status: 405, headers: { allow: 'POST, OPTIONS' } });
   }
+  const raw = await request.text();
+  const replay = new Request(request.url, { method: 'POST', headers: request.headers, body: raw });
+  let body: unknown;
+  try {
+    body = raw.trim() ? JSON.parse(raw) : undefined;
+  } catch {
+    body = undefined;
+  }
   const rt = await runtime(env);
+  let enforcer = rt.enforcer;
+  if (isDataRpc(body)) {
+    const durable = ledgerEnforcer(env, rt.policy);
+    if (!durable) return authResponse(503, 'Usage limits are temporarily unavailable. No data was returned.');
+    try {
+      await durable.authorizeDataCall(account);
+    } catch (e) {
+      return authStatus(e);
+    }
+    enforcer = durable;
+  }
   const server = createMcpServer({
     account,
     data: rt.data,
-    enforcer: rt.enforcer,
+    enforcer,
     log: rt.log,
     usage: rt.usage,
     transport: 'worker',
@@ -136,7 +193,7 @@ export async function serveMcpAccount(request: Request, env: WorkerEnv, account:
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   try {
-    return await transport.handleRequest(request);
+    return await transport.handleRequest(replay);
   } finally {
     await transport.close();
     await server.close();
@@ -153,7 +210,7 @@ export async function serveMcp(request: Request, env: WorkerEnv, apiKey: string)
   try {
     account = await rt.keys.resolve(apiKey);
   } catch (e) {
-    return unauthorized(e instanceof AuthError ? e.message : 'Authentication failed.');
+    return authStatus(e);
   }
   return serveMcpAccount(request, env, account);
 }
@@ -161,6 +218,7 @@ export async function serveMcp(request: Request, env: WorkerEnv, apiKey: string)
 async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
+  if (request.method === 'GET' && url.pathname === '/healthz') return Response.json({ ok: true });
   if (request.method === 'GET' && url.pathname === '/') {
     return Response.json({
       name: 'Journey AI',
@@ -189,8 +247,11 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
         const account = await accountFromAgentToken(bearer, env, url.origin);
         return serveMcpAccount(request, env, account);
       } catch (e) {
-        return unauthorized(e instanceof AuthError ? e.message : 'Authentication failed.');
+        return authStatus(e, resourceMetadataUrl(mcpResource(env)));
       }
+    }
+    if (bearer && (bearer.startsWith('jf_agent_') || bearer.startsWith('jf_live_'))) {
+      return unauthorized('The Journey API key is invalid.', resourceMetadataUrl(mcpResource(env)));
     }
     if (!header) return unauthorized(undefined, resourceMetadataUrl(mcpResource(env)));
   }

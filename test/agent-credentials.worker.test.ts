@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { exportJWK, generateKeyPair, SignJWT, decodeJwt, type JWK } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import worker from '../worker/index.js';
+import { createMemoryLedgerNamespace } from './memory-ledger.js';
 import { bridgeSecretHash } from '../src/auth/agent-token.js';
 
 const ORIGIN = 'https://staging.example.test';
@@ -76,6 +77,7 @@ beforeAll(async () => {
     JOURNEY_PRICE_API_BASE_URL: 'https://upstream.example.test',
     JOURNEY_API_KEY: 'demo-dev-key',
     OAUTH_KV: new MemoryKV(),
+    ACCOUNT_LEDGER: createMemoryLedgerNamespace(),
   };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input instanceof Request ? input.url : input);

@@ -58,6 +58,7 @@ function tallying(ctx: ToolContext) {
   let withheld = 0;
   const enforcer: Enforcer = {
     checkRate: (a) => ctx.enforcer.checkRate(a),
+    authorizeDataCall: (a) => ctx.enforcer.authorizeDataCall(a),
     assertCapacity: (a, e) => ctx.enforcer.assertCapacity(a, e),
     capErrorFor: (a, d) => ctx.enforcer.capErrorFor(a, d),
     usage: (a) => ctx.enforcer.usage(a),

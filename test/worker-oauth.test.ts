@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
-import worker from '../worker/index.js';
+import worker, { resetWorkerRuntimeForTests } from '../worker/index.js';
 import { redirectUriAllowed } from '../worker/oauth.js';
 
 /** In-memory stand-in for the OAUTH_KV namespace. */
@@ -41,14 +41,21 @@ function installFetch() {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const h = new Headers(init?.headers);
-    if (h.get('x-api-key')) seenKeys.push(h.get('x-api-key')!);
-    if (url.includes('/api/v1/account')) return new Response('{}', { status: 404 });
+    const key = h.get('x-api-key');
+    if (key) seenKeys.push(key);
+    if (url.includes('/api/v1/account')) {
+      if (key === 'user-journey-key' || key === 'claude-code-key') {
+        return Response.json({ data: { companyId: 'co-user', status: 'active', tier: 'startup' } });
+      }
+      return new Response('{}', { status: 401 });
+    }
     return new Response('{"error":"nf"}', { status: 404 });
   }) as typeof fetch;
 }
 afterEach(() => {
   seenKeys.length = 0;
   Reflect.deleteProperty(globalThis, 'fetch');
+  resetWorkerRuntimeForTests();
 });
 
 const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;

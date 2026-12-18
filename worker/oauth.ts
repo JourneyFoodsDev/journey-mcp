@@ -103,7 +103,15 @@ async function handleAuthorize(request: Request, env: any, deps: OAuthDeps<any>)
   try {
     account = await deps.resolveKey(env, apiKey);
   } catch (e) {
-    if (e instanceof AuthError) return retry('That Journey API key was not accepted. Check it and try again.', 401);
+    if (e instanceof AuthError) {
+      const status = e.status === 403 ? 403 : e.status >= 500 ? 503 : 401;
+      const message = status === 503
+        ? 'Journey could not check that key right now. Try again in a minute.'
+        : status === 403
+          ? 'That Journey API key is inactive, revoked, or over its quota.'
+          : 'That Journey API key was not accepted. Check it and try again.';
+      return retry(message, status);
+    }
     console.log(JSON.stringify({ event: 'oauth_key_check_failed', error: e instanceof Error ? e.name : 'unknown' }));
     return retry('Journey could not check that key right now. Try again in a minute.', 503);
   }
