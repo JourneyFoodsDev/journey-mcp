@@ -1,5 +1,5 @@
 /** Public listing facts. No secrets. */
-export const SERVER_VERSION = '0.2.1';
+export const SERVER_VERSION = '0.2.2';
 export const WEBSITE_URL = 'https://journeyfoods.io';
 export const PRIVACY_POLICY_URL = 'https://www.journeyfoods.io/privacy-policy';
 export const TERMS_OF_SERVICE_URL = 'https://www.journeyfoods.io/terms-and-conditions';
@@ -23,7 +23,7 @@ export const SERVER_DESCRIPTION =
 export const SERVER_CARD = {
   serverInfo: {
     name: 'journey-ai',
-    title: 'Journey Foods',
+    title: 'Journey',
     version: SERVER_VERSION,
   },
   description: SERVER_DESCRIPTION,
@@ -37,7 +37,7 @@ export const SERVER_CARD = {
 /** Root discovery. Kept free of dataset words so the worker root stays a pointer, not a data response. */
 export function publicDiscovery(mcpUrl: string, oauthConfigured: boolean) {
   return {
-    name: 'Journey Foods',
+    name: 'Journey',
     version: SERVER_VERSION,
     mcp: mcpUrl,
     auth: oauthConfigured ? (['api_key', 'oauth'] as const) : (['api_key'] as const),

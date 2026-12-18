@@ -107,7 +107,7 @@ export function resetWorkerRuntimeForTests(): void {
   runtimePromise = undefined;
 }
 
-const AUTH_HEADER = 'Bearer realm="Journey Foods", error="invalid_token", error_description="Send a verified Journey API key in x-api-key, or sign in at /oauth/sign-in. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io"';
+const AUTH_HEADER = 'Bearer realm="Journey", error="invalid_token", error_description="Send a verified Journey API key in x-api-key, or sign in at /oauth/sign-in. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io"';
 
 function authResponse(status: number, message: string): Response {
   return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code: status === 403 ? -32003 : -32001, message }, id: null }), {

@@ -49,7 +49,7 @@ describe('remote server auth (MCP authorization spec)', () => {
     const r = await request(app).get('/.well-known/mcp/server-card.json');
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({
-      serverInfo: { name: 'journey-ai', title: 'Journey Foods', version: '0.2.1' },
+      serverInfo: { name: 'journey-ai', title: 'Journey', version: '0.2.2' },
       websiteUrl: 'https://journeyfoods.io',
       privacyPolicyUrl: 'https://www.journeyfoods.io/privacy-policy',
       termsOfServiceUrl: 'https://www.journeyfoods.io/terms-and-conditions',
@@ -59,7 +59,7 @@ describe('remote server auth (MCP authorization spec)', () => {
   });
   it('serves RFC 9728 protected resource metadata', async () => {
     const r = await request(app).get('/.well-known/oauth-protected-resource/mcp');
-    expect(r.body).toMatchObject({ resource: RESOURCE, authorization_servers: [ISSUER], scopes_supported: ['journey:read'] });
+    expect(r.body).toMatchObject({ resource: RESOURCE, authorization_servers: [ISSUER], scopes_supported: ['journey:read'], resource_name: 'Journey' });
   });
   it('serves discovery without a key and challenges data calls', async () => {
     const listed = await request(app).post('/mcp').set(MCP_HEADERS).send(listTools);

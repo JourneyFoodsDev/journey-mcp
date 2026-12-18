@@ -9,7 +9,7 @@ import { buildRuntime } from './runtime.js';
 import { createHttpApp } from './http.js';
 import { createMcpServer, SERVER_INFO } from './server.js';
 
-const HELP = `journey-mcp: Journey Foods MCP server (food and CPG supplier, ingredient, commodity and novel ingredient prices)
+const HELP = `journey-mcp: Journey MCP server from Journey Foods (food and CPG supplier, ingredient, commodity and novel ingredient prices)
 
 Usage:
   npx -y @journeyfoods/mcp            Run over stdio (for Claude Desktop, Cursor, VS Code and other MCP clients)
@@ -26,7 +26,8 @@ Environment:
   JOURNEY_SUPPLIER_API_BASE_URL  No default. Internal backend; a user key is not sent.
                                  Local supplier tools use the hosted server unless this is set.
 
-Hosted server (no install, includes suppliers): https://mcp.journeyfoods.io/mcp with header x-api-key.
+Hosted server (no install, includes suppliers): https://mcp.journeyfoods.io/mcp
+  Authentication is required and is never optional: x-api-key (an active Journey API key) or Authorization: Bearer (OAuth). A request with neither is rejected.
 Docs: https://docs.journeyfoods.io
 `;
 

@@ -6,7 +6,7 @@ const PAGE = `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in to Journey Foods</title>
+<title>Sign in to Journey</title>
 <style>
   body { font-family: Georgia, serif; background: #f6f3ee; color: #1c1915; margin: 0; }
   main { max-width: 28rem; margin: 4rem auto; padding: 2rem; background: #fff; border: 1px solid #e4ddd2; }
@@ -17,7 +17,7 @@ const PAGE = `<!doctype html>
   button { margin-top: 1rem; background: #1c1915; color: #fff; border: 0; padding: 0.65rem 1rem; font: inherit; cursor: pointer; }
 </style>
 <main>
-  <h1>Sign in to Journey Foods</h1>
+  <h1>Sign in to Journey</h1>
   <p>Enter a Journey API key. Journey checks the key before a session is created. An unknown, inactive, or made-up key is rejected and no data is returned.</p>
   <form method="post" action="/oauth/sign-in">
     <label for="api_key">Journey API key</label>

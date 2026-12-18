@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.journeyfoods/journey-ai",
-  "title": "Journey Foods",
+  "title": "Journey",
   "description": "Read-only food supplier, ingredient, commodity and novel price data from Journey Foods.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "websiteUrl": "https://journeyfoods.io",
   "repository": {
     "url": "https://github.com/JourneyFoodsDev/journey-mcp",
@@ -24,7 +24,7 @@
       "headers": [
         {
           "name": "x-api-key",
-          "description": "Verified Journey API key. Required for supplier, price, ingredient, product, and lab tool calls. OAuth clients send the bearer token from /oauth/sign-in instead. Discovery methods do not return Journey data.",
+          "description": "Required for API-key clients: an active Journey API key (OAuth clients authenticate with a Bearer token instead).",
           "isRequired": false,
           "isSecret": true
         }
