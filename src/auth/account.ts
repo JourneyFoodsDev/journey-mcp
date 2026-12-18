@@ -25,8 +25,10 @@ export interface Account {
   /** Journey app session token for the signed-in user (remote OAuth server only). Never logged. */
   appToken?: string;
   contractLimits?: Partial<Record<Entity, number>> & { requestsPerMinute?: number; lifetimeTotal?: number };
-  /** Remaining data calls for this key, from the Journey account payload. Enforced durably. */
+  /** Absolute data-call ceiling from Journey. The ledger counts toward this, it is not a remaining balance. */
   callLimit?: number;
+  /** Calls Journey already reported. The ledger rises to this once, then keeps its own count. */
+  callsReported?: number;
   /** Epoch ms the free trial started, when Journey sent one. */
   trialStartedAt?: number;
   /** Free-trial length. The ledger anchors the start on first use when trialStartedAt is absent. */

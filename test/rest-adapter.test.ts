@@ -309,6 +309,10 @@ describe('RestJourneyData', () => {
     const cred = { endUser: { companyId: 'co-1' } };
     const r = await d.searchProducts({ page: 1, limit: 10 }, cred);
     expect(r.products.map((p) => p.name)).toEqual(['Mine']);
+    expect(r.total).toBe(1);
     expect(await d.getProduct(other, cred)).toBeNull();
+    const signedIn = await d.searchProducts({ page: 1, limit: 10 }, { appToken: 'tok', endUser: { companyId: 'co-1' } });
+    expect(signedIn.products.map((p) => p.name)).toEqual(['Mine']);
+    expect(signedIn.total).toBe(1);
   });
 });

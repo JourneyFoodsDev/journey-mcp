@@ -99,12 +99,21 @@ export class AccountLedger extends DurableObject {
     return { allowed: true, retryAfterSeconds: 0 };
   }
 
-  async consumeCall(limit: number): Promise<{ allowed: boolean; used: number }> {
+  async consumeCall(limit: number, reportedUsed?: number): Promise<{ allowed: boolean; used: number }> {
     const row = this.rows('SELECT n FROM calls WHERE id = 1')[0];
-    const used = Number(row?.n ?? 0);
-    if (used >= limit) return { allowed: false, used };
-    this.sql().exec('INSERT INTO calls (id, n) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET n = n + 1');
-    return { allowed: true, used: used + 1 };
+    let used = Number(row?.n ?? 0);
+    if (reportedUsed !== undefined && reportedUsed > used) used = reportedUsed;
+    if (used >= limit) {
+      this.writeCalls(used);
+      return { allowed: false, used };
+    }
+    used += 1;
+    this.writeCalls(used);
+    return { allowed: true, used };
+  }
+
+  private writeCalls(n: number) {
+    this.sql().exec('INSERT INTO calls (id, n) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET n = excluded.n', n);
   }
 
   async assertWindow(startedAt: number | undefined, windowMs: number, now: number): Promise<{ ok: boolean }> {

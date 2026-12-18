@@ -62,7 +62,7 @@ export class PolicyEnforcer implements Enforcer {
 
   private async consumeQuota(account: Account): Promise<void> {
     if (account.callLimit == null || !this.store.consumeCall) return;
-    const call = await this.store.consumeCall(account.id, account.callLimit);
+    const call = await this.store.consumeCall(account.id, account.callLimit, account.callsReported);
     if (!call.allowed) throw new AuthError('This Journey API key is over its quota.', 'key_quota', 403);
   }
 

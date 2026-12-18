@@ -385,10 +385,14 @@ export class RestJourneyData implements JourneyData {
     const inner = payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? (payload.data as Record<string, unknown>) : payload;
     const rows = unwrap(inner);
     if (!Array.isArray(rows)) throw new UpstreamError('Product list returned an unexpected shape.', 502, ENDPOINTS.productList);
-    const own = rows.filter((r) => r && typeof r === 'object' && visibleToCaller(r as Record<string, unknown>, cred));
-    let products = own.slice(0, q.limit).map((r) => normalizeProduct(r as Record<string, unknown>, ENDPOINTS.productList));
+    const objectRows = rows.filter((r) => r && typeof r === 'object') as Record<string, unknown>[];
+    const own = objectRows.filter((r) => visibleToCaller(r, cred));
+    const hidAnotherCompany = own.length !== objectRows.length;
+    let products = own.slice(0, q.limit).map((r) => normalizeProduct(r, ENDPOINTS.productList));
     if (auth.companyId) products = products.filter((p) => p.company_id === auth.companyId);
-    return { products, total: auth.companyId ? products.length : num(inner?.total) };
+    // A mixed page is shortened on purpose. The total then counts only rows this caller can see.
+    const total = auth.companyId || hidAnotherCompany ? products.length : num(inner?.total);
+    return { products, total };
   }
 
   async getProduct(id: string, cred: Credential): Promise<Product | null> {

@@ -8,7 +8,7 @@ export interface AccountLedgerApi {
   hasMany(entity: string, ids: string[]): Promise<string[]>;
   add(entity: string, ids: string[]): Promise<void>;
   hitRate(limit: number, now: number): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
-  consumeCall(limit: number): Promise<{ allowed: boolean; used: number }>;
+  consumeCall(limit: number, reportedUsed?: number): Promise<{ allowed: boolean; used: number }>;
   assertWindow(startedAt: number | undefined, windowMs: number, now: number): Promise<{ ok: boolean }>;
 }
 
@@ -46,8 +46,8 @@ export class DurableLedgerStore implements UsageStore {
     return this.stub(accountId).hitRate(limit, now);
   }
 
-  consumeCall(accountId: string, limit: number) {
-    return this.stub(accountId).consumeCall(limit);
+  consumeCall(accountId: string, limit: number, reportedUsed?: number) {
+    return this.stub(accountId).consumeCall(limit, reportedUsed);
   }
 
   assertWindow(accountId: string, startedAt: number | undefined, windowMs: number, now: number) {

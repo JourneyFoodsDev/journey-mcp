@@ -119,19 +119,20 @@ export const CORS_HEADERS: Record<string, string> = {
 function authStatus(e: unknown, resourceMetadata?: string): Response {
   if (e instanceof AuthError) {
     const status = e.code === 'insufficient_scope' || e.status === 403 ? 403 : e.status >= 500 ? 503 : 401;
-    return authResponse(status, e.message, resourceMetadata);
+    const error = e.code === 'insufficient_scope' ? 'insufficient_scope' : 'invalid_token';
+    return authResponse(status, e.message, resourceMetadata, error);
   }
-  return authResponse(503, 'Authentication is temporarily unavailable. No data was returned.', resourceMetadata);
+  return authResponse(503, 'Authentication is temporarily unavailable. No data was returned.', resourceMetadata, 'invalid_token');
 }
 
-function authResponse(status: number, message: string, resourceMetadata?: string): Response {
+function authResponse(status: number, message: string, resourceMetadata?: string, error = 'invalid_token'): Response {
   const meta = resourceMetadata ? `, resource_metadata="${resourceMetadata}"` : '';
   return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code: status === 403 ? -32003 : status >= 500 ? -32000 : -32001, message }, id: null }), {
     status,
     headers: {
       'content-type': 'application/json',
       'cache-control': 'no-store',
-      'www-authenticate': `Bearer realm="Journey AI", error="${status === 403 ? 'insufficient_scope' : 'invalid_token'}", error_description="Sign in with OAuth or send a verified Journey API key in x-api-key. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io"${meta}`,
+      'www-authenticate': `Bearer realm="Journey AI", error="${error}", error_description="Sign in with OAuth or send a verified Journey API key in x-api-key. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io"${meta}`,
     },
   });
 }

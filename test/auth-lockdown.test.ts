@@ -1,4 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import worker, { FALLBACK_DEV_API_BASE, FALLBACK_MCP_API_BASE, resetWorkerRuntimeForTests } from '../worker/index.js';
 import { ApiKeyResolver } from '../src/auth/api-key.js';
@@ -6,6 +9,7 @@ import { FREE_TRIAL_CALL_LIMIT, FREE_TRIAL_WINDOW_MS } from '../src/auth/account
 import { silentLogger } from '../src/logger.js';
 import { PolicyEnforcer } from '../src/policy/enforcer.js';
 import { DurableLedgerStore } from '../src/policy/durable-ledger.js';
+import { FileUsageStore } from '../src/policy/usage-store.js';
 import { DEFAULT_POLICY } from '../src/policy/policy.js';
 import { createMemoryLedgerNamespace } from './memory-ledger.js';
 import { account } from './helpers.js';
@@ -233,6 +237,8 @@ describe('hosted authentication fails closed', () => {
     expect(ok.status).toBe(200);
     const limited = await post(supplierCall(1), { 'x-api-key': 'verified-journey-key' });
     expect(limited.status).toBe(403);
+    expect(limited.headers.get('www-authenticate')).toContain('error="invalid_token"');
+    expect(limited.headers.get('www-authenticate')).not.toContain('insufficient_scope');
     expect(seen.filter((s) => s.url.includes('/api/v1/supplier/profiles'))).toHaveLength(1);
   });
 
@@ -280,6 +286,14 @@ describe('api key resolver never grants a free tier by default', () => {
     await expect(resolver.resolve('verified-journey-key')).rejects.toMatchObject({ status: 503, code: 'account_lookup_failed' });
   });
 
+  it('treats an upstream 429 as unavailable so local stdio can still start', async () => {
+    const fetchImpl = (async () => new Response('slow', { status: 429 })) as typeof fetch;
+    const resolver = new ApiKeyResolver(undefined, silentLogger, fetchImpl, 60_000, 'https://price.example.test', 'https://dev.example.test');
+    await expect(resolver.resolve('verified-journey-key')).rejects.toMatchObject({ status: 503, code: 'account_lookup_failed' });
+    const local = await resolver.resolveLocalOperator('operator-price-key');
+    expect(local.authMethod).toBe('local');
+  });
+
   it('returns 503 when the price feed is unavailable instead of probing further', async () => {
     const urls: string[] = [];
     const fetchImpl = (async (input: URL | string) => {
@@ -307,6 +321,19 @@ describe('AccountLedger caps hold across enforcers', () => {
     expect((await store.counts('acct:shared')).supplier).toBe(10);
   });
 
+  it('keeps the absolute call cap when Journey later reports calls this ledger already counted', async () => {
+    const ns = createMemoryLedgerNamespace();
+    const store = new DurableLedgerStore(ns);
+    const enforcer = new PolicyEnforcer(DEFAULT_POLICY, store);
+    const acct = (callsReported: number) => account('free', 'acct:refresh', { status: 'active', callLimit: 100, callsReported });
+    await enforcer.authorizeDataCall(acct(0));
+    await enforcer.authorizeDataCall(acct(0));
+    const refreshed = new PolicyEnforcer(DEFAULT_POLICY, store);
+    await refreshed.authorizeDataCall(acct(2));
+    await refreshed.authorizeDataCall(acct(99));
+    await expect(refreshed.authorizeDataCall(acct(100))).rejects.toMatchObject({ status: 403, code: 'key_quota' });
+  });
+
   it('keeps a free-trial call budget and a 14-day window', async () => {
     const ns = createMemoryLedgerNamespace();
     const store = new DurableLedgerStore(ns);
@@ -319,6 +346,28 @@ describe('AccountLedger caps hold across enforcers', () => {
     await expect(third.authorizeDataCall(acct)).rejects.toMatchObject({ status: 403, code: 'key_quota' });
     const expired = new PolicyEnforcer(DEFAULT_POLICY, store, () => start + FREE_TRIAL_WINDOW_MS + 1);
     await expect(expired.authorizeDataCall(account('free', 'acct:trial-b', { status: 'trialing', callLimit: 100, trialWindowMs: FREE_TRIAL_WINDOW_MS, trialStartedAt: start }))).rejects.toMatchObject({ status: 403, code: 'key_revoked' });
+  });
+});
+
+describe('file usage store', () => {
+  it('reloads the trial call count and window after a restart', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'journey-ledger-'));
+    const file = join(dir, 'usage.json');
+    try {
+      const start = 1_700_000_000_000;
+      const first = new FileUsageStore(file);
+      const enforcer = new PolicyEnforcer(DEFAULT_POLICY, first, () => start);
+      const acct = account('free', 'acct:file', { status: 'trialing', callLimit: 2, callsReported: 0, trialWindowMs: FREE_TRIAL_WINDOW_MS });
+      await enforcer.authorizeDataCall(acct);
+      await enforcer.authorizeDataCall(acct);
+      const restarted = new FileUsageStore(file);
+      const again = new PolicyEnforcer(DEFAULT_POLICY, restarted, () => start + 1_000);
+      await expect(again.authorizeDataCall(acct)).rejects.toMatchObject({ status: 403, code: 'key_quota' });
+      const expired = new PolicyEnforcer(DEFAULT_POLICY, new FileUsageStore(file), () => start + FREE_TRIAL_WINDOW_MS + 1);
+      await expect(expired.authorizeDataCall(account('free', 'acct:file', { status: 'trialing', callLimit: 100, trialWindowMs: FREE_TRIAL_WINDOW_MS }))).rejects.toMatchObject({ status: 403, code: 'key_revoked' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

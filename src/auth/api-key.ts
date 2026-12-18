@@ -102,13 +102,16 @@ export class ApiKeyResolver {
     if (quota?.accessUntil !== undefined && quota.accessUntil <= Date.now()) {
       throw new AuthError('This Journey trial has ended.', 'key_revoked', 403);
     }
-    let callLimit = quota?.callLimit;
-    if (callLimit !== undefined && quota?.callsUsed !== undefined) callLimit = Math.max(0, callLimit - quota.callsUsed);
-    if (callLimit === 0) throw new AuthError('This Journey API key is over its quota.', 'key_quota', 403);
+    const callLimit = quota?.callLimit;
+    const callsReported = quota?.callsUsed;
+    if (callLimit === 0 || (callLimit !== undefined && callsReported !== undefined && callsReported >= callLimit)) {
+      throw new AuthError('This Journey API key is over its quota.', 'key_quota', 403);
+    }
     const trial = isFreeTrial(account.status, account.tier);
     return {
       ...account,
       callLimit: callLimit ?? (trial ? FREE_TRIAL_CALL_LIMIT : undefined),
+      callsReported,
       trialStartedAt: quota?.trialStartedAt,
       trialWindowMs: trial ? FREE_TRIAL_WINDOW_MS : undefined,
       accessUntil: quota?.accessUntil,
@@ -143,7 +146,8 @@ export class ApiKeyResolver {
   private async lookupAccount(key: string, authMethod: Account['authMethod']): Promise<{ account: Account; quota: AccountQuota }> {
     const res = await this.verifiedFetch(this.lookupUrl!, key, 'key_lookup');
     if (res.status === 401) throw new AuthError('The Journey API key is invalid or revoked.', 'invalid_api_key', 401);
-    if (res.status === 403 || res.status === 429) throw new AuthError('This Journey API key is inactive, revoked, or over its quota.', 'key_revoked', 403);
+    if (res.status === 429) throw new AuthError('Journey could not verify this API key right now. No data was returned.', 'account_lookup_failed', 503);
+    if (res.status === 403) throw new AuthError('This Journey API key is inactive, revoked, or over its quota.', 'key_revoked', 403);
     if (!res.ok) throw new AuthError(`Journey account lookup failed (${res.status}). No data was returned.`, 'account_lookup_failed', 503);
     const body = (await res.json()) as KeyLookupResponse;
     const parsed = this.sanitize(parsePriceAccount(body), key);
@@ -175,7 +179,7 @@ export class ApiKeyResolver {
   /**
    * GET {price}/api/v1/account.
    * 401/404 means this is not a price-feed key (a developer key may still be real).
-   * 403/429, 5xx, and network errors stop here. They never fall through to a free-tier account.
+   * 403 rejects the key. 429 and 5xx stop here as unavailable. They never fall through to a free-tier account.
    * Returns undefined only for a definitive "not a price key".
    */
   private async lookupPrice(key: string, fp: string): Promise<{ identity: PriceAccountIdentity; quota: AccountQuota } | undefined> {
@@ -183,7 +187,10 @@ export class ApiKeyResolver {
     const url = `${this.priceApiBaseUrl.replace(/\/+$/, '')}/api/v1/account`;
     const res = await this.verifiedFetch(url, key, fp);
     if (res.status === 401 || res.status === 404) return undefined;
-    if (res.status === 403 || res.status === 429) {
+    if (res.status === 429) {
+      throw new AuthError('Journey could not verify this API key right now. No data was returned.', 'account_lookup_failed', 503);
+    }
+    if (res.status === 403) {
       throw new AuthError('This Journey API key is inactive, revoked, or over its quota.', 'key_revoked', 403);
     }
     if (!res.ok) throw new AuthError(`Journey account lookup failed (${res.status}). No data was returned.`, 'account_lookup_failed', 503);

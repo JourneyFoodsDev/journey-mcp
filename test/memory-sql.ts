@@ -40,9 +40,10 @@ export function createMemorySql() {
       return row ? [{ n: row.n }] : [];
     }
     if (q.startsWith('INSERT INTO calls')) {
+      const n = Number(params[0]);
       const row = calls.find((call) => call.id === 1);
-      if (row) row.n += 1;
-      else calls.push({ id: 1, n: 1 });
+      if (row) row.n = n;
+      else calls.push({ id: 1, n });
       return [];
     }
     if (q.startsWith('SELECT started FROM trial')) {
