@@ -99,6 +99,8 @@ async function emitUsage(ctx: ToolContext, tool: string, started: number, outcom
       /* usage lookup is best effort */
     }
     const c = ctx.client?.() ?? {};
+    const secrets = [ctx.account.upstreamApiKey, ctx.account.appToken].filter((s): s is string => Boolean(s));
+    const userAgent = c.userAgent && secrets.some((s) => c.userAgent!.includes(s)) ? undefined : c.userAgent;
     await ctx.usage.emit({
       v: 1,
       ts: new Date().toISOString(),
@@ -112,9 +114,9 @@ async function emitUsage(ctx: ToolContext, tool: string, started: number, outcom
       withheld: t.withheld(),
       cap_used_max: Math.round(capMax * 1000) / 1000,
       ...(capEntity ? { cap_entity_max: capEntity } : {}),
-      client: classifyClient(c.name, c.userAgent),
+      client: classifyClient(c.name, userAgent),
       ...(c.version ? { client_version: c.version.slice(0, 40) } : {}),
-      ...(c.userAgent ? { user_agent: c.userAgent.slice(0, 200) } : {}),
+      ...(userAgent ? { user_agent: userAgent.slice(0, 200) } : {}),
       transport: ctx.transport ?? 'http',
       latency_ms: Date.now() - started,
     });
