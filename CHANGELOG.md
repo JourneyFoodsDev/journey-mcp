@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Hosted MCP tool calls, and auth or quota rejections, write one data point to the `USAGE_EVENTS` Analytics Engine dataset `journey_mcp_usage`. `x-api-key` and OAuth bearer calls both write. The account index is an account id or a key hash. API keys, bearer tokens, and key prefixes are not stored. A Durable Object failure is recorded as `ledger_unavailable`, separate from `key_quota`. A missing binding or a failed write does not fail the call.
+- Local stdio startup keeps running when account verification times out or returns 5xx. A missing, invalid, or revoked key still exits. The hosted Worker still fails closed on every request.
 - Hosted data tools fail closed unless Journey confirms the `x-api-key`, OAuth sign-in key, or per-agent grant. Unknown keys return 401, inactive or over-quota keys return 403, and a verification timeout returns 503. Trial call limits and distinct-supplier caps are stored in the `AccountLedger` Durable Object. Local stdio still starts when that check cannot be reached. Product rows that name another company are not returned.
 - Atlas outage (Nov 2 2026): the hosted Worker reads ingredients from `https://journey-fallback.journeyfoods.workers.dev/x/devapi` and supplier/app data from `https://journey-fallback.journeyfoods.workers.dev/x/mcp`. Revert those vars to Cloud Run / `https://devapi.journeyfoods.io` when Atlas is back (`mcp_rollback_vars.json`). The price feed stays `https://price.journeyfoods.io`. Price tools return a base-100 index and P10–P90 ranges only.
 - `worker/wrangler.jsonc` declares the live bindings (`MCP_OBJECT`, `ACCOUNT_LEDGER`, `OAUTH_KV`, `USAGE_EVENTS`, and the secrets-store secrets) so a deploy does not drop them.

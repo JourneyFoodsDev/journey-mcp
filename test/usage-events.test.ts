@@ -4,7 +4,7 @@ import { createMcpServer } from '../src/server.js';
 import { DEFAULT_POLICY } from '../src/policy/policy.js';
 import { PolicyEnforcer } from '../src/policy/enforcer.js';
 import { MemoryUsageStore } from '../src/policy/usage-store.js';
-import { AnalyticsEngineUsageSink, classifyClient, type UsageEvent } from '../src/telemetry/usage-events.js';
+import { AnalyticsEngineUsageSink, USAGE_ANALYTICS_SCHEMA, classifyClient, usageDataPoint, type UsageEvent } from '../src/telemetry/usage-events.js';
 import { MockData } from './helpers.js';
 import { silentLogger } from '../src/logger.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -68,6 +68,26 @@ describe('usage events', () => {
     });
     expect(rows[0].indexes).toEqual(['user:1']);
     expect(rows[0].blobs.slice(0, 5)).toEqual(['get_product', 'free', 'ok', 'Claude', 'oauth']);
-    expect(rows[0].doubles).toEqual([42, 1, 0, 0.005, 1, 0, 0, 0, 0]);
+    expect(rows[0].blobs.at(-1)).toBe('');
+    expect(rows[0].doubles).toEqual([42, 1, 0, 0.005, 1, 0, 0, 0, 0, 0]);
+    expect(rows[0].blobs).toHaveLength(USAGE_ANALYTICS_SCHEMA.blobs.length);
+    expect(rows[0].doubles).toHaveLength(USAGE_ANALYTICS_SCHEMA.doubles.length);
+  });
+
+  it('keeps the journey_mcp_usage column order and drops a failed write', () => {
+    const event: UsageEvent = {
+      v: 1, ts: 'x', account: 'acct:co-1', tier: 'explore', auth: 'api_key', tool: 'search_suppliers', outcome: 'error',
+      error_code: 'account_lookup_failed', records: { supplier: 2 }, withheld: 1, cap_used_max: 0.2, cap_entity_max: 'supplier',
+      client: 'Cursor', client_version: '1.2.3', transport: 'worker', latency_ms: 15, http_status: 503,
+    };
+    const point = usageDataPoint(event);
+    expect(USAGE_ANALYTICS_SCHEMA).toMatchObject({ dataset: 'journey_mcp_usage', binding: 'USAGE_EVENTS', index1: 'account' });
+    expect(point.indexes).toEqual(['acct:co-1']);
+    expect(point.blobs).toEqual(['search_suppliers', 'explore', 'error', 'Cursor', 'api_key', 'account_lookup_failed', 'supplier', '1.2.3', 'worker', '']);
+    expect(point.doubles).toEqual([15, 2, 1, 0.2, 0, 2, 0, 0, 0, 503]);
+    const secret = 'jf_live_super_secret_key';
+    expect(JSON.stringify(point)).not.toContain(secret);
+    expect(() => new AnalyticsEngineUsageSink({ writeDataPoint() { throw new Error(`analytics down ${secret}`); } }).emit(event)).not.toThrow();
+    expect(() => new AnalyticsEngineUsageSink({ writeDataPoint: () => Promise.reject(new Error(secret)) }).emit(event)).not.toThrow();
   });
 });
