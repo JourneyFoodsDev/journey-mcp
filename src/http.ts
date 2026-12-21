@@ -7,6 +7,12 @@ import { AuthError, JourneyError } from './errors.js';
 import { protectedResourceMetadata, type TokenVerifier } from './auth/oauth.js';
 import type { ApiKeyResolver } from './auth/api-key.js';
 import type { Account } from './auth/account.js';
+import { DISCOVERY_ACCOUNT, isDiscoveryRpc, sealedJourneyData } from './auth/discovery.js';
+import { completeSignIn, signInPage } from './auth/sign-in.js';
+import { MemorySessionStore } from './auth/sessions.js';
+import { DEFAULT_POLICY } from './policy/policy.js';
+import { PolicyEnforcer } from './policy/enforcer.js';
+import { MemoryUsageStore } from './policy/usage-store.js';
 import type { JourneyData } from './api/types.js';
 import type { Enforcer } from './policy/enforcer.js';
 import type { UsageSink } from './telemetry/usage-events.js';
@@ -26,6 +32,7 @@ export interface HttpDeps {
 declare module 'express-serve-static-core' {
   interface Request {
     journeyAccount?: Account;
+    journeyDiscovery?: boolean;
     requestId?: string;
   }
 }
@@ -36,6 +43,7 @@ export function createHttpApp(deps: HttpDeps) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '256kb' }));
+  app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 
   const metadataUrl = new URL('/.well-known/oauth-protected-resource' + new URL(cfg.resourceUrl).pathname, cfg.resourceUrl).toString();
 
@@ -60,14 +68,26 @@ export function createHttpApp(deps: HttpDeps) {
   app.get('/.well-known/oauth-protected-resource', prm);
   app.get('/.well-known/oauth-protected-resource/*', prm);
   app.get('/.well-known/mcp/server-card.json', (_req, res) => res.json(SERVER_CARD));
-  app.get('/', (_req, res) => res.json(publicDiscovery(cfg.resourceUrl, Boolean(deps.verifier))));
+  app.get('/', (_req, res) => res.json({ ...publicDiscovery(cfg.resourceUrl, true), signIn: '/oauth/sign-in' }));
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
+
+  const sessions = new MemorySessionStore();
+  app.get('/oauth/sign-in', (_req, res) => {
+    void signInPage().text().then((html) => res.type('html').send(html));
+  });
+  app.post('/oauth/sign-in', async (req, res) => {
+    const body = req.body as { api_key?: unknown } | undefined;
+    const apiKey = typeof body?.api_key === 'string' ? body.api_key : undefined;
+    const response = await completeSignIn(apiKey, { resolve: (key) => deps.keys.resolve(key), sessions });
+    res.status(response.status).type('json').send(await response.text());
+  });
 
   const challenge = (res: Response, err: AuthError) => {
     const scope = cfg.oauth.requiredScope;
-    const errCode = err.code === 'insufficient_scope' ? 'insufficient_scope' : 'invalid_token';
+    const status = err.code === 'insufficient_scope' ? 403 : err.status === 403 ? 403 : err.status >= 500 ? 503 : 401;
+    const errCode = err.code === 'insufficient_scope' ? 'insufficient_scope' : err.code || 'invalid_token';
     res
-      .status(err.code === 'insufficient_scope' ? 403 : 401)
+      .status(status)
       .set('WWW-Authenticate', `Bearer resource_metadata="${metadataUrl}", scope="${scope}"${err.code === 'missing_credentials' ? '' : `, error="${errCode}"`}`)
       .json({ error: err.code, message: err.message });
   };
@@ -77,8 +97,12 @@ export function createHttpApp(deps: HttpDeps) {
       const apiKey = req.header('x-api-key');
       const authz = req.header('authorization');
       if (authz?.toLowerCase().startsWith('bearer ')) {
-        if (!deps.verifier) throw new AuthError('OAuth is not configured on this server. Use an x-api-key header.', 'oauth_not_configured');
-        req.journeyAccount = await deps.verifier.verify(authz.slice(7).trim());
+        const token = authz.slice(7).trim();
+        if (!token) throw new AuthError('Access token is not active.', 'invalid_token', 401);
+        const session = await sessions.read(token);
+        if (session) req.journeyAccount = session;
+        else if (deps.verifier) req.journeyAccount = await deps.verifier.verify(token);
+        else throw new AuthError('Access token is not active.', 'invalid_token', 401);
       } else if (apiKey) {
         req.journeyAccount = await deps.keys.resolve(apiKey.trim());
       } else {
@@ -92,12 +116,33 @@ export function createHttpApp(deps: HttpDeps) {
     }
   };
 
-  app.post('/mcp', authenticate, async (req, res) => {
+  app.post('/mcp', (req, res, next) => {
+    if (isDiscoveryRpc(req.body)) {
+      req.journeyAccount = DISCOVERY_ACCOUNT;
+      req.journeyDiscovery = true;
+      next();
+      return;
+    }
+    void authenticate(req, res, next);
+  }, async (req, res) => {
     const account = req.journeyAccount!;
+    const discovery = req.journeyDiscovery === true;
+    if (!discovery) {
+      try {
+        await deps.enforcer.authorizeDataCall(account);
+      } catch (e) {
+        if (e instanceof AuthError) return challenge(res, e);
+        log.error('auth failure', { error: (e as Error).message });
+        res.status(503).json({ error: 'auth_unavailable', message: 'Authentication is temporarily unavailable.' });
+        return;
+      }
+    }
     const ua = req.get('user-agent') ?? undefined;
     // Clients that send their MCP clientInfo name on every request (x-mcp-client-name is non-standard) are labelled by it.
     const clientName = req.get('x-mcp-client-name') ?? undefined;
-    const server = createMcpServer({ account, data: deps.data, enforcer: deps.enforcer, log, usage: deps.usage, transport: 'http', client: () => ({ name: clientName, userAgent: ua }) });
+    const data = discovery ? sealedJourneyData() : deps.data;
+    const enforcer = discovery ? new PolicyEnforcer(DEFAULT_POLICY, new MemoryUsageStore()) : deps.enforcer;
+    const server = createMcpServer({ account, data, enforcer, log, usage: discovery ? undefined : deps.usage, transport: 'http', client: () => ({ name: clientName, userAgent: ua }) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       void transport.close();

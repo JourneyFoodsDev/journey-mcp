@@ -1,12 +1,14 @@
-# Journey AI MCP Server: food and CPG supplier, ingredient, commodity and novel ingredient price data for AI agents
+# Journey MCP server: food and CPG supplier, ingredient, commodity and novel ingredient price data for AI agents
 
-**Journey AI** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity and novel ingredient prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
+[![Journey MCP server](https://mcprush.com/badge/journey-ai-mcp/card.svg)](https://mcprush.com/to/journey-ai-mcp?ref=badge)
+
+**Journey** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity and novel ingredient prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
 
 - Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP)
 - Local package: `npx -y @journeyfoods/mcp` (stdio)
 - Docs: [docs.journeyfoods.io](https://docs.journeyfoods.io) · Website: [journeyfoods.io](https://journeyfoods.io)
 
-Read tools stay available with a read key. Write tools (`request_quotes`, `create_watch`, `add_to_product`) appear only for a company-scoped key with `journey:write`. Each write returns a pending confirmation and does not change data until a person confirms it in the Journey app. A quote request is a draft and is not sent. The anonymous public preview at `https://journeylabs.tech/mcp` does not offer write tools.
+Read tools stay available with a read key. Write tools (`request_quotes`, `create_watch`, `add_to_product`, `draft_spec`) appear only for a company-scoped key with `journey:write`. Each write returns a pending confirmation and does not change data until a person confirms it in the Journey app. A quote request is a draft and is not sent. The anonymous public preview at `https://journeylabs.tech/mcp` does not offer write tools. Authentication is required and is never optional. Data tools accept an active Journey API key in the `x-api-key` header, or an OAuth Bearer token (`Authorization: Bearer`) from `/oauth/sign-in` issued only after Journey has confirmed that key. A request with neither credential is rejected. Discovery (`initialize`, `tools/list`, `/.well-known/*`, `/healthz`) returns no supplier, price, ingredient, product, or lab records.
 
 ## Get an API key
 
@@ -26,7 +28,7 @@ claude mcp add --transport http journey https://mcp.journeyfoods.io/mcp --header
 ```
 
 ### ChatGPT
-ChatGPT connectors use OAuth on the hosted server (`https://mcp.journeyfoods.io/mcp`). Dynamic client registration and PKCE S256 are enabled. The consent page asks for your Journey API key. Developer clients can keep sending that key in the `x-api-key` header.
+Open `https://mcp.journeyfoods.io/oauth/sign-in` and submit a Journey API key. The server checks that key with Journey before it issues a bearer token. An unknown or inactive key is rejected and no session is created. The session does not store the key. Developer clients can send the same key in the `x-api-key` header on `https://mcp.journeyfoods.io/mcp`; ingredient tools need that header because the developer API only accepts it. A made-up key is rejected before any supplier or price call.
 
 ### Cursor
 Add [`examples/cursor-mcp.json`](examples/cursor-mcp.json) to `.cursor/mcp.json` (hosted). For local use, use the `npx` block from the Claude Desktop example.
@@ -100,7 +102,7 @@ If a data source needs something this process does not have, the tool says what 
 | Supplier, Growth, Group, Startup | 2% of each data type (suppliers, ingredients, products, lab results) | 60 per minute |
 | Enterprise | Uncapped while the subscription is active or trialing | 300 per minute |
 
-When you reach a limit, the tool states the limit and points to the Journey AI docs at [journeyfoods.io/mcp](https://www.journeyfoods.io/mcp).
+When you reach a limit, the tool states the limit and points to the Journey docs at [journeyfoods.io/mcp](https://www.journeyfoods.io/mcp). On the hosted server those caps are stored in the AccountLedger Durable Object, so a later page cannot return more distinct suppliers than the plan allows.
 
 ## Configuration
 
@@ -118,13 +120,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## Release
 
-Push a `v*` tag, such as `v0.2.1`, to publish that commit. [`.github/workflows/publish.yml`](.github/workflows/publish.yml) runs on GitHub Actions with Node 22:
+Push a `v*` tag, such as `v0.2.2`, to publish that commit. [`.github/workflows/publish.yml`](.github/workflows/publish.yml) runs on GitHub Actions with Node 22:
 
 ```bash
 npm ci && npm test && npm publish --provenance --access public
 ```
 
-The workflow uses npm Trusted Publishing (`permissions: id-token: write`). It does not use an `NPM_TOKEN`. Before the first tag, add this repository and `publish.yml` as a trusted publisher for `@journeyfoods/mcp` on npmjs.com. Tag the commit whose `package.json` version you want to ship (`v0.2.1` publishes `0.2.1`). `prepublishOnly` builds the package and runs the tests again before upload.
+The workflow uses npm Trusted Publishing (`permissions: id-token: write`). It does not use an `NPM_TOKEN`. Before the first tag, add this repository and `publish.yml` as a trusted publisher for `@journeyfoods/mcp` on npmjs.com. Tag the commit whose `package.json` version you want to ship (`v0.2.2` publishes `0.2.2`). `prepublishOnly` builds the package and runs the tests again before upload.
 
 ## License
 

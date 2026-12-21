@@ -6,9 +6,9 @@ describe('hosted worker', () => {
   it('serves the public root and requires an API key on /mcp', async () => {
     const root = await worker.fetch(new Request('https://mcp.journeyfoods.io/'), {});
     expect(await root.json()).toMatchObject({
-      name: 'Journey AI',
+      name: 'Journey',
       mcp: 'https://mcp.journeyfoods.io/mcp',
-      auth: ['api_key'],
+      auth: ['api_key', 'oauth'],
       websiteUrl: 'https://journeyfoods.io',
       privacyPolicyUrl: 'https://www.journeyfoods.io/privacy-policy',
       termsOfServiceUrl: 'https://www.journeyfoods.io/terms-and-conditions',
@@ -91,7 +91,7 @@ describe('hosted worker', () => {
     expect(missing.status).toBe(404);
     const root = await worker.fetch(new Request('https://mcp.journeyfoods.io/'), {});
     const body = await root.json() as { name?: string };
-    expect(body.name).toBe('Journey AI');
+    expect(body.name).toBe('Journey');
     expect(JSON.stringify(body)).not.toMatch(/price|index|supplier/i);
   });
 });

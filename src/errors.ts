@@ -51,7 +51,7 @@ export class NotConnectedError extends JourneyError {
 }
 
 export class AuthError extends JourneyError {
-  constructor(message: string, code = 'invalid_token') {
-    super(message, code, 401);
+  constructor(message: string, code = 'invalid_token', status = 401) {
+    super(message, code, status);
   }
 }

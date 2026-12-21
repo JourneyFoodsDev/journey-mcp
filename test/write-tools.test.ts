@@ -129,7 +129,7 @@ describe('agent session scopes', () => {
       }
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
-    const resolver = new ApiKeyResolver(undefined, silentLogger, fetchImpl, 1, undefined, 'https://api.example.test');
+    const resolver = new ApiKeyResolver(undefined, silentLogger, fetchImpl, 1, undefined, undefined, 15_000, 'https://api.example.test');
     const account = await resolver.resolve('company-key-not-logged');
     expect(account.companyId).toBe('co-a');
     expect(account.scopes).toEqual(['journey:write']);

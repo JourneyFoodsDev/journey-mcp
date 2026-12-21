@@ -6,6 +6,18 @@ import { createMcpServer } from '../src/server.js';
 import { publicDiscovery, SERVER_CARD } from '../src/metadata.js';
 import { readSecretBinding } from '../src/auth/end-user.js';
 import { AuthError } from '../src/errors.js';
+import { fingerprint } from '../src/auth/account.js';
+import { classifyClient, safeEmit, usageWithAnalytics, type AnalyticsEngineDataset, type UsageEvent, type UsageSink } from '../src/telemetry/usage-events.js';
+import { DISCOVERY_ACCOUNT, isDiscoveryRpc, sealedJourneyData } from '../src/auth/discovery.js';
+import { completeSignIn, signInPage } from '../src/auth/sign-in.js';
+import { KvSessionStore, type SessionStore } from '../src/auth/sessions.js';
+import { protectedResourceMetadata } from '../src/auth/oauth.js';
+import type { Account } from '../src/auth/account.js';
+import type { JourneyData } from '../src/api/types.js';
+import { DurableLedgerStore, isLedgerNamespace } from '../src/policy/durable-ledger.js';
+import { PolicyEnforcer } from '../src/policy/enforcer.js';
+import { DEFAULT_POLICY } from '../src/policy/policy.js';
+import { MemoryUsageStore } from '../src/policy/usage-store.js';
 export { AccountLedger, JourneyMcp } from './durable-objects.js';
 
 /**
@@ -36,7 +48,8 @@ export interface WorkerEnv {
   OAUTH_KV?: unknown;
   MCP_OBJECT?: unknown;
   ACCOUNT_LEDGER?: unknown;
-  USAGE_EVENTS?: unknown;
+  /** Analytics Engine dataset `journey_mcp_usage`. Writes are best-effort and never required for a tool call. */
+  USAGE_EVENTS?: AnalyticsEngineDataset;
   FIREBASE_WEB_API_KEY?: unknown;
   JOURNEY_PRICE_API_KEY?: unknown;
   SESSION_SECRET?: unknown;
@@ -60,6 +73,7 @@ export async function loadWorkerConfig(env: WorkerEnv) {
   // App reads follow the supplier base. An explicit supplier URL wins over the live JOURNEY_API_BASE name.
   if (!proc.JOURNEY_APP_API_BASE_URL) proc.JOURNEY_APP_API_BASE_URL = proc.JOURNEY_SUPPLIER_API_BASE_URL;
   if (!proc.JOURNEY_PRICE_API_BASE_URL && proc.JOURNEY_PRICE_API_BASE) proc.JOURNEY_PRICE_API_BASE_URL = proc.JOURNEY_PRICE_API_BASE;
+  if (!proc.MCP_RESOURCE_URL && proc.MCP_RESOURCE) proc.MCP_RESOURCE_URL = proc.MCP_RESOURCE;
   const supplier = await readSecretBinding(env.JOURNEY_SUPPLIER_API_KEY);
   // Missing signing secret: leave it unset so backend calls omit the end-user headers instead of 401ing.
   const signing = await readSecretBinding(env.JOURNEY_END_USER_SIGNING_SECRET, { optional: true });
@@ -72,63 +86,297 @@ export async function loadWorkerConfig(env: WorkerEnv) {
   return loadConfig(proc);
 }
 
-let runtimePromise: Promise<ReturnType<typeof buildRuntime>> | undefined;
+type WorkerRuntime = Omit<ReturnType<typeof buildRuntime>, 'usage'> & { usage?: UsageSink };
 
-function runtime(env: WorkerEnv) {
-  runtimePromise ??= loadWorkerConfig(env).then((cfg) => buildRuntime(cfg, createLogger('info', (line) => console.log(line))));
+let runtimePromise: Promise<WorkerRuntime> | undefined;
+
+function runtime(env: WorkerEnv): Promise<WorkerRuntime> {
+  if (!runtimePromise) {
+    runtimePromise = loadWorkerConfig(env).then((cfg) => {
+      const log = createLogger('info', (line) => console.log(line));
+      const rt = buildRuntime(cfg, log);
+      // Tool calls already emit through rt.usage. Attach Analytics Engine when the binding is present.
+      return { ...rt, usage: usageWithAnalytics(rt.usage, env.USAGE_EVENTS, log) };
+    });
+  }
   return runtimePromise;
 }
 
-function unauthorized(message = 'Authentication required. Send a Journey API key in the x-api-key header.'): Response {
-  return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message }, id: null }), {
-    status: 401,
+/** Tests replace the cached resolver. Production isolates keep one runtime. */
+export function resetWorkerRuntimeForTests(): void {
+  runtimePromise = undefined;
+}
+
+const AUTH_HEADER = 'Bearer realm="Journey", error="invalid_token", error_description="Send a verified Journey API key in x-api-key, or sign in at /oauth/sign-in. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io"';
+
+function authResponse(status: number, message: string): Response {
+  return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code: status === 403 ? -32003 : -32001, message }, id: null }), {
+    status,
     headers: {
       'content-type': 'application/json',
       'cache-control': 'no-store',
-      'www-authenticate': 'Bearer realm="Journey AI", error="invalid_token", error_description="Send a Journey API key in x-api-key. Get a free trial key at https://price.journeyfoods.io"',
+      'www-authenticate': AUTH_HEADER,
     },
   });
+}
+
+function unauthorized(message = 'Authentication required. Send a verified Journey API key in the x-api-key header.'): Response {
+  return authResponse(401, message);
+}
+
+function authStatus(e: unknown): Response {
+  if (e instanceof AuthError) {
+    const status = e.status === 403 ? 403 : e.status >= 500 ? 503 : 401;
+    return authResponse(status, e.message);
+  }
+  return authResponse(503, 'Authentication is temporarily unavailable. No data was returned.');
+}
+
+function sessionsOf(env: WorkerEnv): SessionStore | undefined {
+  const kv = env.OAUTH_KV as { get?: unknown; put?: unknown } | undefined;
+  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') return undefined;
+  return new KvSessionStore(kv as { get(key: string): Promise<string | null>; put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void> });
+}
+
+function ledgerEnforcer(env: WorkerEnv, policy: ReturnType<typeof buildRuntime>['policy']): PolicyEnforcer | undefined {
+  if (!isLedgerNamespace(env.ACCOUNT_LEDGER)) return undefined;
+  return new PolicyEnforcer(policy, new DurableLedgerStore(env.ACCOUNT_LEDGER));
+}
+
+async function authenticate(request: Request, env: WorkerEnv, rt: Awaited<ReturnType<typeof runtime>>): Promise<Account> {
+  const bearer = request.headers.get('authorization');
+  const apiKey = request.headers.get('x-api-key')?.trim();
+  if (bearer?.toLowerCase().startsWith('bearer ')) {
+    const token = bearer.slice(7).trim();
+    if (!token) throw new AuthError('Access token is not active.', 'invalid_token', 401);
+    if (rt.verifier && token.split('.').length === 3) return rt.verifier.verify(token);
+    const session = await sessionsOf(env)?.read(token);
+    if (!session) throw new AuthError('Access token is not active.', 'invalid_token', 401);
+    return session;
+  }
+  if (!apiKey) throw new AuthError('Authentication required. Send a verified Journey API key in the x-api-key header.', 'missing_credentials', 401);
+  // Fail closed on every hosted request. Local stdio uses resolveLocalOperator and must not be used here.
+  return rt.keys.resolve(apiKey);
+}
+
+function accountIndex(account: Account | undefined, apiKey: string | undefined): string {
+  if (account?.id && (!apiKey || !leaksCredential(account.id, [apiKey]))) return account.id.slice(0, 96);
+  if (apiKey) return `key:${fingerprint(apiKey)}`;
+  return 'anonymous';
+}
+
+function bearerToken(request: Request): string | undefined {
+  const header = request.headers.get('authorization');
+  if (!header?.toLowerCase().startsWith('bearer ')) return undefined;
+  const token = header.slice(7).trim();
+  return token || undefined;
+}
+
+/** True when `value` is a credential or a long enough slice of one, including a slice taken before the check. */
+function leaksCredential(value: string, secrets: string[]): boolean {
+  const text = value.trim();
+  if (!text) return false;
+  return secrets.some((secret) => {
+    if (!secret) return false;
+    if (text.includes(secret) || (secret.includes(text) && text.length >= 8)) return true;
+    return false;
+  });
+}
+
+function callToolName(body: unknown, secrets: string[]): string {
+  if (!body || typeof body !== 'object') return 'tools/call';
+  const rec = body as { method?: unknown; params?: { name?: unknown } };
+  const method = typeof rec.method === 'string' ? rec.method : '';
+  if (method === 'tools/call' && typeof rec.params?.name === 'string') {
+    const full = rec.params.name.trim();
+    if (!full || leaksCredential(full, secrets)) return 'tools/call';
+    const name = full.slice(0, 64);
+    if (leaksCredential(name, secrets)) return 'tools/call';
+    return name;
+  }
+  if (!method || leaksCredential(method, secrets)) return 'tools/call';
+  const short = method.slice(0, 64);
+  if (leaksCredential(short, secrets)) return 'tools/call';
+  return short;
+}
+
+/** Auth and quota rejections never reach a tool handler, so they are recorded here. Failures are ignored. */
+function recordRejection(
+  rt: { usage?: UsageSink },
+  request: Request,
+  started: number,
+  fields: { status: number; errorCode: string; accountId: string; tier: string; tool: string; auth: UsageEvent['auth']; secrets?: string[] },
+): void {
+  const secrets = (fields.secrets ?? []).filter((s) => s.length > 0);
+  const rawUa = request.headers.get('user-agent') ?? undefined;
+  const ua = rawUa && leaksCredential(rawUa, secrets) ? undefined : rawUa;
+  const errorCode = leaksCredential(fields.errorCode, secrets) || leaksCredential(fields.errorCode.slice(0, 64), secrets) ? 'auth_error' : fields.errorCode.slice(0, 64);
+  const tool = leaksCredential(fields.tool, secrets) || leaksCredential(fields.tool.slice(0, 64), secrets) ? 'tools/call' : fields.tool.slice(0, 64);
+  safeEmit(rt.usage, {
+    v: 1,
+    ts: new Date().toISOString(),
+    account: leaksCredential(fields.accountId, secrets) ? 'anonymous' : fields.accountId.slice(0, 96),
+    tier: (fields.tier || 'unknown').slice(0, 64),
+    auth: fields.auth,
+    tool,
+    outcome: 'error',
+    error_code: errorCode,
+    records: {},
+    withheld: 0,
+    cap_used_max: 0,
+    client: classifyClient(undefined, ua),
+    ...(ua ? { user_agent: ua.slice(0, 200) } : {}),
+    transport: 'worker',
+    latency_ms: Math.max(0, Date.now() - started),
+    http_status: fields.status,
+  });
+}
+
+async function handleMcp(request: Request, account: Account, data: JourneyData, enforcer: PolicyEnforcer, rt: Awaited<ReturnType<typeof runtime>>): Promise<Response> {
+  const server = createMcpServer({
+    account,
+    data,
+    enforcer,
+    log: rt.log,
+    usage: rt.usage,
+    transport: 'worker',
+    client: () => ({ userAgent: request.headers.get('user-agent') ?? undefined }),
+  });
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  try {
+    return await transport.handleRequest(request);
+  } finally {
+    await transport.close();
+    await server.close();
+  }
+}
+
+async function readJson(request: Request): Promise<{ raw: string; body: unknown } | undefined> {
+  const raw = await request.text();
+  if (!raw.trim()) return undefined;
+  try {
+    return { raw, body: JSON.parse(raw) as unknown };
+  } catch {
+    return undefined;
+  }
 }
 
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/') {
-      return Response.json(publicDiscovery(`${url.origin}/mcp`, false));
+      return Response.json({ ...publicDiscovery(`${url.origin}/mcp`, true), signIn: `${url.origin}/oauth/sign-in` });
+    }
+    if (request.method === 'GET' && url.pathname === '/healthz') {
+      return Response.json({ ok: true });
     }
     if (request.method === 'GET' && url.pathname === '/.well-known/mcp/server-card.json') {
       return Response.json(SERVER_CARD);
     }
-    // Every data endpoint requires an API key. `/` is discovery only and returns no Journey data.
+    if (request.method === 'GET' && (url.pathname === '/.well-known/oauth-protected-resource' || url.pathname.startsWith('/.well-known/oauth-protected-resource/'))) {
+      const rt = await runtime(env);
+      return Response.json(protectedResourceMetadata(rt.cfg));
+    }
+    if (url.pathname === '/oauth/sign-in') {
+      if (request.method === 'GET') return signInPage();
+      if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
+      const rt = await runtime(env);
+      const contentType = request.headers.get('content-type') ?? '';
+      let apiKey: string | undefined;
+      if (contentType.includes('application/json')) {
+        const parsed = await readJson(request);
+        const body = parsed?.body as { api_key?: unknown } | undefined;
+        apiKey = typeof body?.api_key === 'string' ? body.api_key : undefined;
+      } else {
+        const form = await request.formData().catch(() => undefined);
+        const value = form?.get('api_key');
+        apiKey = typeof value === 'string' ? value : undefined;
+      }
+      const started = Date.now();
+      const res = await completeSignIn(apiKey, { resolve: (key) => rt.keys.resolve(key), sessions: sessionsOf(env) });
+      if (res.status >= 400) {
+        let errorCode = 'invalid_api_key';
+        try {
+          const body = await res.clone().json() as { error?: unknown };
+          if (typeof body.error === 'string' && (!apiKey || !body.error.includes(apiKey))) errorCode = body.error.slice(0, 64);
+        } catch {
+          /* the status is enough when the body is not JSON */
+        }
+        recordRejection(rt, request, started, {
+          status: res.status,
+          errorCode,
+          accountId: accountIndex(undefined, apiKey),
+          tier: 'unknown',
+          tool: 'oauth/sign-in',
+          auth: 'api_key',
+          secrets: apiKey ? [apiKey] : [],
+        });
+      }
+      return res;
+    }
+    // Discovery paths return no Journey records. Data tools are under POST /mcp.
     if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });
     if (request.method !== 'POST') {
       return Response.json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed. This server is stateless; use POST.' }, id: null }, { status: 405 });
     }
-    const apiKey = request.headers.get('x-api-key')?.trim();
-    if (!apiKey) return unauthorized();
+    const parsed = await readJson(request);
+    if (!parsed) return unauthorized('The MCP request body must be JSON. No data was returned.');
+    const replay = new Request(request.url, { method: 'POST', headers: request.headers, body: parsed.raw });
+    const started = Date.now();
     const rt = await runtime(env);
-    let account;
+    if (isDiscoveryRpc(parsed.body)) {
+      return handleMcp(replay, DISCOVERY_ACCOUNT, sealedJourneyData(), new PolicyEnforcer(DEFAULT_POLICY, new MemoryUsageStore()), rt);
+    }
+    const apiKey = request.headers.get('x-api-key')?.trim();
+    const bearer = bearerToken(request);
+    const secrets = [apiKey, bearer].filter((s): s is string => Boolean(s));
+    const tool = callToolName(parsed.body, secrets);
+    const presentedAuth: UsageEvent['auth'] = bearer ? 'oauth' : 'api_key';
+    let account: Account;
     try {
-      account = await rt.keys.resolve(apiKey);
+      account = await authenticate(replay, env, rt);
     } catch (e) {
-      return unauthorized(e instanceof AuthError ? e.message : 'Authentication failed.');
+      const status = e instanceof AuthError ? (e.status === 403 ? 403 : e.status >= 500 ? 503 : 401) : 503;
+      recordRejection(rt, replay, started, {
+        status,
+        errorCode: e instanceof AuthError ? e.code : 'account_lookup_failed',
+        accountId: accountIndex(undefined, apiKey),
+        tier: 'unknown',
+        tool,
+        auth: presentedAuth,
+        secrets,
+      });
+      return authStatus(e);
     }
-    const server = createMcpServer({
-      account,
-      data: rt.data,
-      enforcer: rt.enforcer,
-      log: rt.log,
-      usage: rt.usage,
-      transport: 'worker',
-      client: () => ({ userAgent: request.headers.get('user-agent') ?? undefined }),
-    });
-    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    await server.connect(transport);
+    const enforcer = ledgerEnforcer(env, rt.policy);
+    if (!enforcer) {
+      recordRejection(rt, replay, started, {
+        status: 503,
+        errorCode: 'ledger_unavailable',
+        accountId: accountIndex(account, apiKey),
+        tier: account.tier ?? 'unknown',
+        tool,
+        auth: account.authMethod,
+        secrets,
+      });
+      return authResponse(503, 'Usage limits are temporarily unavailable. No data was returned.');
+    }
     try {
-      return await transport.handleRequest(request);
-    } finally {
-      await transport.close();
-      await server.close();
+      await enforcer.authorizeDataCall(account);
+    } catch (e) {
+      const status = e instanceof AuthError ? (e.status === 403 ? 403 : e.status >= 500 ? 503 : 401) : 503;
+      recordRejection(rt, replay, started, {
+        status,
+        errorCode: e instanceof AuthError ? e.code : 'ledger_unavailable',
+        accountId: accountIndex(account, apiKey),
+        tier: account.tier ?? 'unknown',
+        tool,
+        auth: account.authMethod,
+        secrets,
+      });
+      return authStatus(e);
     }
+    return handleMcp(replay, account, rt.data, enforcer, rt);
   },
 };

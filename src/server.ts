@@ -5,7 +5,7 @@ import { SERVER_DESCRIPTION, SERVER_ICON, SERVER_VERSION, WEBSITE_URL } from './
 
 export const SERVER_INFO = {
   name: 'journey-ai',
-  title: 'Journey AI',
+  title: 'Journey',
   version: SERVER_VERSION,
   websiteUrl: WEBSITE_URL,
   description: SERVER_DESCRIPTION,
@@ -13,7 +13,7 @@ export const SERVER_INFO = {
 };
 
 export const INSTRUCTIONS =
-  'Journey AI is read-only food and CPG supply chain data: suppliers, ingredients, commodity and novel ingredient prices, your own Journey products and Journey Labs verification. ' +
+  'Journey is read-only food and CPG supply chain data: suppliers, ingredients, commodity and novel ingredient prices, your own Journey products and Journey Labs verification. ' +
   'Start with search_suppliers, search_ingredients or list_price_series. Usage counts toward the account lifetime data limits. When a limit is reached, the tool states that limit.';
 
 const WRITE_INSTRUCTIONS =

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import worker, { FALLBACK_DEV_API_BASE, FALLBACK_MCP_API_BASE } from '../worker/index.js';
+import worker, { FALLBACK_DEV_API_BASE, FALLBACK_MCP_API_BASE, resetWorkerRuntimeForTests } from '../worker/index.js';
+import { createMemoryLedgerNamespace } from './memory-ledger.js';
 
 const env = {
   JOURNEY_DEV_API_BASE: FALLBACK_DEV_API_BASE,
@@ -7,6 +8,7 @@ const env = {
   JOURNEY_PRICE_API_BASE: 'https://price.journeyfoods.io',
   JOURNEY_PRICE_API_KEY: { async get() { return 'price-from-store'; } },
   JOURNEY_SUPPLIER_API_KEY: { async get() { return 'supplier-from-store'; } },
+  ACCOUNT_LEDGER: createMemoryLedgerNamespace(),
 };
 
 type Seen = { url: string; headers: Record<string, string> };
@@ -23,13 +25,16 @@ function headersOf(init?: RequestInit): Record<string, string> {
 afterEach(() => {
   seen.length = 0;
   Reflect.deleteProperty(globalThis, 'fetch');
+  resetWorkerRuntimeForTests();
 });
 
 function installFetch() {
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     seen.push({ url, headers: headersOf(init) });
-    if (url.includes('/api/v1/account')) return new Response('{}', { status: 404 });
+    if (url.includes('/api/v1/account')) {
+      return Response.json({ data: { companyId: 'co-test', tier: 'explore', status: 'active' } });
+    }
     if (url.includes('/ingredients/search')) return Response.json([{ id: 'o1', name: 'Oat' }]);
     if (url.includes('/api/v1/supplier/profiles')) {
       return Response.json({ data: { mongo: true, data: [{ slug: 'acme', displayName: 'Acme', ingredients: ['oat'] }] } });
@@ -81,14 +86,27 @@ describe('hosted worker upstream auth', () => {
     expect(supplier?.headers['x-journey-service-key']).toBe('supplier-from-store');
   });
 
-  it('still rejects /mcp when the API key is missing', async () => {
+  it('lists tools without a key and does not call upstream', async () => {
     installFetch();
     const res = await worker.fetch(new Request('https://mcp.journeyfoods.io/mcp', {
       method: 'POST',
       headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     }), env);
+    expect(res.status).toBe(200);
+    const body = await res.json() as { result?: { tools?: unknown[] } };
+    expect(body.result?.tools).toHaveLength(10);
+    expect(seen.filter((s) => s.url.includes('journey-fallback') || s.url.includes('price.journeyfoods.io'))).toHaveLength(0);
+  });
+
+  it('rejects a data call when the API key is missing and does not call upstream', async () => {
+    installFetch();
+    const res = await worker.fetch(new Request('https://mcp.journeyfoods.io/mcp', {
+      method: 'POST',
+      headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_suppliers', arguments: { query: 'oat' } } }),
+    }), env);
     expect(res.status).toBe(401);
-    expect(seen.filter((s) => s.url.includes('journey-fallback'))).toHaveLength(0);
+    expect(seen.filter((s) => s.url.includes('journey-fallback') || s.url.includes('/api/v1/commodities'))).toHaveLength(0);
   });
 });
