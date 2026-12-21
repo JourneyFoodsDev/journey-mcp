@@ -168,6 +168,8 @@ export interface JourneyData {
   requestQuotes(input: { ingredient: string; quantity?: string; notes?: string; supplier_id?: string; idempotency_key?: string }, cred: Credential): Promise<Record<string, unknown> | null>;
   createWatch(input: { ingredient_id: string; signals?: string[]; idempotency_key?: string }, cred: Credential): Promise<Record<string, unknown> | null>;
   addToProduct(input: { product_id: string; ingredient_id: string; weight?: number; unit?: string; percentage?: number; idempotency_key?: string }, cred: Credential): Promise<Record<string, unknown> | null>;
+  /** Propose an ingredient spec draft. Pending until a person confirms. Does not publish. */
+  draftSpec(input: { ingredient_id: string; notes?: string; idempotency_key?: string }, cred: Credential): Promise<Record<string, unknown> | null>;
   /** Whether a backend is configured for this credential. Tools check it before counting anything. Missing = available. */
   available?(feature: 'ingredients' | 'labs' | 'products' | 'prices' | 'suppliers' | 'writes', cred: Credential): boolean;
 }

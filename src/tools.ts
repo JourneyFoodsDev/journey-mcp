@@ -4,6 +4,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { DEV_API_KEY_URL, HOSTED_MCP_URL, PRICE_API_KEY_URL } from './config.js';
 import { JourneyError, NotConnectedError } from './errors.js';
 import { assertToolScope, hasWriteAccess } from './auth/scopes.js';
+import { getRegistryAction, REGISTRY_ACTIONS } from './actions/registry.js';
 import { capNotice, type Enforcer } from './policy/enforcer.js';
 import type { Logger } from './logger.js';
 import type { Account } from './auth/account.js';
@@ -486,6 +487,91 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
     }),
   );
 
+  server.registerTool(
+    'list_actions',
+    {
+      title: 'List Journey actions',
+      description: 'List the 12 Journey catalog actions. This does not run them. Use execute_action to run one. Every catalog action is a read.',
+      inputSchema: {},
+      outputSchema: {
+        actions: z.array(z.object({
+          id: z.string(),
+          name: z.string(),
+          description: z.string(),
+          inputs: z.array(z.object({ key: z.string(), label: z.string(), required: z.boolean() })),
+        })),
+        returned: z.number().int(),
+      },
+      annotations: { title: 'List Journey actions', ...READ_ONLY },
+    },
+    run(ctx, 'list_actions', async () => ok({ actions: REGISTRY_ACTIONS, returned: REGISTRY_ACTIONS.length })),
+  );
+
+  server.registerTool(
+    'execute_action',
+    {
+      title: 'Run a catalog action',
+      description: 'Run one read action from list_actions. Catalog actions only read Journey data. A write is not in this catalog. Writes use the write tools and stay pending until a person confirms them in the Journey app.',
+      inputSchema: {
+        action_id: z.string().min(3).max(80).describe('Action id from list_actions, e.g. ingredient.search'),
+        input: z.record(z.unknown()).optional().describe('Action inputs, such as { "name": "oat" }'),
+      },
+      outputSchema: { action_id: z.string(), data: z.unknown(), notice },
+      annotations: { title: 'Run a catalog action', ...READ_ONLY },
+    },
+    run(ctx, 'execute_action', async (a: { action_id: string; input?: Record<string, unknown> }, ctx) => {
+      const action = getRegistryAction(a.action_id);
+      if (!action) return fail(new JourneyError(`Unknown action "${a.action_id}". Call list_actions for the catalog.`, 'not_found', 404));
+      const input = a.input ?? {};
+      const missing = action.inputs.filter((field) => field.required && (input[field.key] == null || String(input[field.key]).trim() === '')).map((field) => field.key);
+      if (missing.length) return fail(new JourneyError(`Missing required input(s): ${missing.join(', ')}`, 'invalid_arguments', 400));
+      const text = (key: string) => String(input[key] ?? '').trim();
+      if (action.id === 'ingredient.search' || action.id === 'ingredient.list') {
+        need(ctx, 'ingredients');
+        await ctx.enforcer.assertCapacity(ctx.account, 'ingredient');
+        const rows = (await ctx.data.searchIngredients(text('name'), 10, cred(ctx))).map((row) => ({ id: row.id, name: row.name }));
+        const adm = rows.length ? await ctx.enforcer.admit(ctx.account, 'ingredient', rows, (row) => row.id) : { allowed: [], withheld: 0 };
+        return ok({ action_id: action.id, data: adm.allowed, notice: capNotice(adm.withheld) });
+      }
+      if (action.id === 'ingredient.detail') {
+        need(ctx, 'ingredients');
+        await ctx.enforcer.admit(ctx.account, 'ingredient', [text('id')], (id) => id);
+        const ingredient = await ctx.data.getIngredient(text('id'), cred(ctx));
+        if (!ingredient) return fail(new JourneyError(`No ingredient found with id "${text('id')}".`, 'not_found', 404));
+        return ok({ action_id: action.id, data: ingredient });
+      }
+      if (action.id === 'supplier.list') {
+        need(ctx, 'suppliers');
+        await ctx.enforcer.assertCapacity(ctx.account, 'supplier');
+        const rows = await ctx.data.searchSuppliers({ query: text('query'), limit: 10, page: 1 }, cred(ctx));
+        const adm = rows.length ? await ctx.enforcer.admit(ctx.account, 'supplier', rows, (row) => row.id) : { allowed: [], withheld: 0 };
+        return ok({ action_id: action.id, data: adm.allowed, notice: capNotice(adm.withheld) });
+      }
+      if (action.id === 'supplier.ingredients') {
+        need(ctx, 'suppliers');
+        const supplier = await ctx.data.getSupplier(text('supplier_id'), cred(ctx));
+        if (!supplier) return fail(new JourneyError(`No supplier found with id "${text('supplier_id')}".`, 'not_found', 404));
+        await ctx.enforcer.admit(ctx.account, 'supplier', [supplier], (row) => row.id);
+        return ok({ action_id: action.id, data: { supplier_id: supplier.id, ingredients: supplier.ingredients } });
+      }
+      if (action.id === 'formulation.list') {
+        need(ctx, 'products');
+        await ctx.enforcer.assertCapacity(ctx.account, 'product');
+        const listed = await ctx.data.searchProducts({ page: 1, limit: 10 }, cred(ctx));
+        const adm = listed.products.length ? await ctx.enforcer.admit(ctx.account, 'product', listed.products, (row) => row.id) : { allowed: [], withheld: 0 };
+        return ok({ action_id: action.id, data: adm.allowed, notice: capNotice(adm.withheld) });
+      }
+      if (action.id === 'formulation.detail' || action.id === 'nutrition.forProduct' || action.id === 'sustainability.forProduct') {
+        need(ctx, 'products');
+        const product = await ctx.data.getProduct(text('id'), cred(ctx));
+        if (!product) return fail(new JourneyError(`No product found with id "${text('id')}".`, 'not_found', 404));
+        await ctx.enforcer.admit(ctx.account, 'product', [product], (row) => row.id);
+        return ok({ action_id: action.id, data: product });
+      }
+      return fail(new JourneyError(`${action.name} needs a signed-in Journey app session. No data was returned.`, 'not_connected', 501));
+    }),
+  );
+
   if (ctx.account.companyId && hasWriteAccess(ctx.account.scopes)) registerWriteTools(server, ctx);
 }
 
@@ -522,6 +608,10 @@ function registerWriteTools(server: McpServer, ctx: ToolContext) {
     },
     run(ctx, 'request_quotes', async (a: { ingredient: string; quantity?: string; notes?: string; supplier_id?: string; idempotency_key?: string }, ctx) => {
       need(ctx, 'writes');
+      const limits = (await ctx.enforcer.usage(ctx.account)).limits;
+      if (limits.lifetime.supplier === 0) {
+        return fail(new JourneyError('This plan does not include the Journey supplier network. No change was made.', 'plan_restricted', 403));
+      }
       const result = await ctx.data.requestQuotes(a, cred(ctx));
       if (!result) return fail(new JourneyError('The quote draft could not be proposed. No change was made.', 'not_found', 404));
       return ok(result);
@@ -588,6 +678,35 @@ function registerWriteTools(server: McpServer, ctx: ToolContext) {
       return ok(result);
     }),
   );
+
+  server.registerTool(
+    'draft_spec',
+    {
+      title: 'Draft an ingredient spec',
+      description:
+        'Propose an ingredient spec draft for an ingredient this company can see. Nothing is published. The response is pending confirmation until a person confirms it in the Journey app.',
+      inputSchema: {
+        ingredient_id: z.string().min(1).max(80).describe('Journey ingredient id from search_ingredients or get_ingredient'),
+        notes: z.string().min(1).max(1000).optional().describe('Notes for the person who will confirm the draft'),
+        idempotency_key: z.string().min(1).max(200).optional().describe('Repeat-safe key for this spec proposal.'),
+      },
+      outputSchema: {
+        status: z.literal('pending_confirmation'),
+        message: z.string(),
+        pendingAction: pending,
+        emailed: z.literal(false),
+        sent: z.literal(false),
+        idempotent: z.boolean().optional(),
+      },
+      annotations: { title: 'Draft an ingredient spec', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    run(ctx, 'draft_spec', async (a: { ingredient_id: string; notes?: string; idempotency_key?: string }, ctx) => {
+      need(ctx, 'writes');
+      const result = await ctx.data.draftSpec(a, cred(ctx));
+      if (!result) return fail(new JourneyError('No ingredient with that id is available to this company. No change was made.', 'not_found', 404));
+      return ok(result);
+    }),
+  );
 }
 
 export const TOOL_NAMES = [
@@ -601,6 +720,8 @@ export const TOOL_NAMES = [
   'search_products',
   'get_product',
   'verify_lab_result',
+  'list_actions',
+  'execute_action',
 ] as const;
 
-export const WRITE_TOOL_NAMES = ['request_quotes', 'create_watch', 'add_to_product'] as const;
+export const WRITE_TOOL_NAMES = ['request_quotes', 'create_watch', 'add_to_product', 'draft_spec'] as const;

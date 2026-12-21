@@ -137,3 +137,33 @@ describe('agent session scopes', () => {
     expect(JSON.stringify(account)).not.toContain('journey:admin');
   });
 });
+
+describe('spec drafts and catalog actions', () => {
+  it('proposes a spec draft and does not publish it', async () => {
+    const data = new MockData();
+    const { call } = await connect({ account: writeAccount('co-a'), data });
+    const result = await call('draft_spec', { ingredient_id: 'oats', notes: 'Keep the allergen line.' });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({ status: 'pending_confirmation', emailed: false, sent: false });
+    expect(result.structuredContent.pendingAction.tool).toBe('draft_spec');
+    expect(data.sends).toBe(0);
+  });
+
+  it('blocks quote drafts when the plan has no supplier network', async () => {
+    const { call, data } = await connect({ account: account('fresh', 'acct:fresh', { companyId: 'co-a', scopes: ['journey:write'], upstreamApiKey: 'key' }) });
+    const result = await call('request_quotes', { ingredient: 'Oat flour' });
+    expect(result.isError).toBe(true);
+    expect(result.json.error).toBe('plan_restricted');
+    expect(data.calls.some((name) => name.startsWith('requestQuotes'))).toBe(false);
+  });
+
+  it('lists 12 read actions and runs ingredient search directly', async () => {
+    const { call } = await connect();
+    const listed = await call('list_actions', {});
+    expect(listed.structuredContent.returned).toBe(12);
+    const ran = await call('execute_action', { action_id: 'ingredient.search', input: { name: 'mango' } });
+    expect(ran.isError).toBeFalsy();
+    expect(ran.structuredContent.action_id).toBe('ingredient.search');
+    expect(Array.isArray(ran.structuredContent.data)).toBe(true);
+  });
+});

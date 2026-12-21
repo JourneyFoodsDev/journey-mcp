@@ -107,6 +107,13 @@ export class MockData implements JourneyData {
     return this.proposal('create_watch', `Watch ${input.ingredient_id}.`, { ...input });
   }
 
+  async draftSpec(input: { ingredient_id: string; notes?: string }, cred: Credential) {
+    const company = cred.endUser?.companyId;
+    const owner = this.privateIngredients.get(input.ingredient_id);
+    if (!company || (owner && owner !== company)) return null;
+    return this.proposal('draft_spec', `Draft a spec for ${input.ingredient_id}. It is not published until a person confirms it in Journey.`, { ...input });
+  }
+
   async addToProduct(input: { product_id: string; ingredient_id: string; weight?: number; unit?: string; percentage?: number }, cred: Credential) {
     const company = cred.endUser?.companyId;
     const formula = this.formulas.get(input.product_id);

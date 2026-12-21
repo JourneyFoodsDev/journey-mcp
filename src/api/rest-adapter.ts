@@ -415,6 +415,10 @@ export class RestJourneyData implements JourneyData {
     return this.postAgent('/api/v1/agent/watches', cred, { ingredientId: input.ingredient_id, signals: input.signals }, input.idempotency_key);
   }
 
+  async draftSpec(input: { ingredient_id: string; notes?: string; idempotency_key?: string }, cred: Credential) {
+    return this.postAgent('/api/v1/agent/specs', cred, { ingredientId: input.ingredient_id, notes: input.notes }, input.idempotency_key);
+  }
+
   async addToProduct(input: { product_id: string; ingredient_id: string; weight?: number; unit?: string; percentage?: number; idempotency_key?: string }, cred: Credential) {
     return this.postAgent(
       `/api/v1/agent/products/${encodeURIComponent(input.product_id)}/ingredients`,

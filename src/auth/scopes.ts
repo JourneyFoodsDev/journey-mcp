@@ -24,6 +24,9 @@ export const TOOL_SCOPES = {
   request_quotes: 'journey:quotes:write',
   create_watch: 'journey:watches:write',
   add_to_product: 'journey:products:write',
+  draft_spec: 'journey:specs:write',
+  list_actions: 'journey:read',
+  execute_action: 'journey:read',
 } as const;
 
 export type ToolName = keyof typeof TOOL_SCOPES;
@@ -34,7 +37,7 @@ const FINE_READ_SCOPES = [
   'journey:products:read',
   'journey:labs:read',
 ];
-const FINE_WRITE_SCOPES = ['journey:quotes:write', 'journey:watches:write', 'journey:products:write'];
+const FINE_WRITE_SCOPES = ['journey:quotes:write', 'journey:watches:write', 'journey:products:write', 'journey:specs:write'];
 const CATALOG = new Set<string>([JOURNEY_READ_SCOPE, JOURNEY_WRITE_SCOPE, ...FINE_READ_SCOPES, ...FINE_WRITE_SCOPES]);
 
 export function scopeForTool(tool: string): string | undefined {

@@ -75,6 +75,9 @@ The hosted Worker (`worker/wrangler.jsonc`) uses the live binding names and poin
 | `request_quotes` | Propose a quote draft for an ingredient. Nothing is sent. Company write key only |
 | `create_watch` | Propose a price, recall, or supplier watch. Company write key only |
 | `add_to_product` | Propose adding an ingredient to one of your product formulas. Company write key only |
+| `draft_spec` | Propose an ingredient spec draft. Not published until a person confirms. Company write key only |
+| `list_actions` | List the 12 catalog actions. Does not run them |
+| `execute_action` | Run one catalog read action. Writes are not in this catalog |
 
 ### Write example
 
