@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `search_ingredients` fetches a larger developer-API candidate set, including a singular/plural variant when that helps recall, then re-ranks by exact name, prefix, word-boundary, and substring matches before trimming to the requested limit. `get_ingredient` by name uses that ranking and prefers a top match with populated nutrients. Blank nutrient strings are returned as null.
 - The user-facing server name is Journey. The company name stays Journey Foods, and the registry id stays `io.journeyfoods/journey-ai`. Version 0.2.2. API-key clients must send an active key in `x-api-key`; OAuth clients authenticate with a Bearer token. That header is not described as optional.
 - Hosted MCP tool calls, and auth or quota rejections, write one data point to the `USAGE_EVENTS` Analytics Engine dataset `journey_mcp_usage`. The account index is an account id or a key hash. The API key is not stored. A missing binding or a failed write does not fail the call.
 - Local stdio startup keeps running when account verification times out or returns 5xx. A missing, invalid, or revoked key still exits. The hosted Worker still fails closed on every request.

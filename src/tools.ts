@@ -19,10 +19,12 @@ import {
   ProductSchema,
   ProductSummarySchema,
   SupplierSchema,
+  type Ingredient,
   type JourneyData,
   type PriceForecast,
   type LabSubjectType,
 } from './api/types.js';
+import { GET_INGREDIENT_NAME_CANDIDATES, GET_INGREDIENT_NUTRIENT_PROBES, hasPopulatedNutrients } from './api/ingredient-search.js';
 
 export interface ToolContext {
   account: Account;
@@ -286,17 +288,32 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
     run(ctx, 'get_ingredient', async (a: { ingredient_id?: string; name?: string }, ctx) => {
       need(ctx, 'ingredients');
       if (!a.ingredient_id && !a.name) return fail(new JourneyError('Provide ingredient_id or name.', 'invalid_arguments', 400));
-      let id = a.ingredient_id;
-      if (!id) {
-        const [first] = await ctx.data.searchIngredients(a.name!, 1, cred(ctx));
-        if (!first) return fail(new JourneyError(`No ingredient found matching "${a.name}".`, 'not_found', 404));
-        id = first.id;
+      if (a.ingredient_id) {
+        // Count the ingredient before fetching its full profile so a capped account never receives it.
+        await ctx.enforcer.admit(ctx.account, 'ingredient', [a.ingredient_id], (x) => x);
+        const ing = await ctx.data.getIngredient(a.ingredient_id, cred(ctx));
+        if (!ing) return fail(new JourneyError(`No ingredient found with id "${a.ingredient_id}".`, 'not_found', 404));
+        return ok({ ingredient: ing, matched_by: 'id' });
       }
-      // Count the ingredient before fetching its full profile so a capped account never receives it.
-      await ctx.enforcer.admit(ctx.account, 'ingredient', [id], (x) => x);
-      const ing = await ctx.data.getIngredient(id, cred(ctx));
-      if (!ing) return fail(new JourneyError(`No ingredient found with id "${id}".`, 'not_found', 404));
-      return ok({ ingredient: ing, matched_by: a.ingredient_id ? 'id' : 'name' });
+      await ctx.enforcer.assertCapacity(ctx.account, 'ingredient');
+      const candidates = await ctx.data.searchIngredients(a.name!, GET_INGREDIENT_NAME_CANDIDATES, cred(ctx));
+      if (!candidates.length) return fail(new JourneyError(`No ingredient found matching "${a.name}".`, 'not_found', 404));
+      // Probe only the top ranked names. Prefer the first profile that actually has nutrients.
+      let chosen: Ingredient | null = null;
+      let fallback: Ingredient | null = null;
+      for (const candidate of candidates.slice(0, GET_INGREDIENT_NUTRIENT_PROBES)) {
+        const profile = await ctx.data.getIngredient(candidate.id, cred(ctx));
+        if (!profile) continue;
+        if (!fallback) fallback = profile;
+        if (hasPopulatedNutrients(profile)) {
+          chosen = profile;
+          break;
+        }
+      }
+      const ing = chosen ?? fallback;
+      if (!ing) return fail(new JourneyError(`No ingredient found matching "${a.name}".`, 'not_found', 404));
+      await ctx.enforcer.admit(ctx.account, 'ingredient', [ing.id], (x) => x);
+      return ok({ ingredient: ing, matched_by: 'name' });
     }),
   );
 
