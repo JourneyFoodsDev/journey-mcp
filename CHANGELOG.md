@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Dedicated mcprush Protected Gateway at `POST /mcprush/mcp`. It skips OAuth, checks `x-mcprush-token` against Worker secret `MCPRUSH_TOKEN` with a timing-safe compare, and fails closed with 401. Upstream calls use Worker secret `MCPRUSH_JOURNEY_API_KEY` (503 if unset). The gateway lists and runs Journey master/public read tools only, times out at 42 seconds, and caps responses at 256 KiB. `/mcp` still requires `x-api-key` or OAuth and does not accept `x-mcprush-token`. Existing Secrets Store bindings are unchanged.
 - Company write tools `request_quotes`, `create_watch`, `add_to_product`, and `draft_spec`. They are registered only for a company-scoped key with `journey:write` (or the matching finer write scope). A read key and the anonymous public preview do not see them. Each call returns a pending confirmation. A person confirms in the Journey app. This server has no confirm tool. `request_quotes` saves a draft and does not send it. Set `JOURNEY_AGENT_API_BASE_URL` to the Journey API. It does not default to the supplier host.
 - `list_actions` and `execute_action` cover the 12 catalog actions. Read actions run directly. A write stays pending until a person confirms it.
 

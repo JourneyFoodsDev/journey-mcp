@@ -1,0 +1,12 @@
+# Copy to .dev.vars for local Wrangler (never commit .dev.vars). Placeholders only.
+# Existing Secrets Store bindings stay in worker/wrangler.jsonc and are not listed here.
+
+# mcprush Protected Gateway at POST /mcprush/mcp.
+# MCPRUSH_TOKEN is compared with the x-mcprush-token request header (timing-safe).
+# If it is missing or empty, the gateway returns 401 and no data.
+MCPRUSH_TOKEN=
+
+# Dedicated server-side Journey read-only API key for /mcprush/mcp upstream calls.
+# mcprush never forwards buyer identity or Authorization. If this secret is missing,
+# the gateway returns 503 and no data. This key is not accepted on /mcp.
+MCPRUSH_JOURNEY_API_KEY=

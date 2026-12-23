@@ -38,6 +38,11 @@ export interface ToolContext {
   transport?: UsageEvent['transport'];
   /** Runs before each call (the Worker refreshes the user's session and tier here). */
   prepare?: () => Promise<void>;
+  /**
+   * Hosted mcprush gateway: Journey master/public reads only.
+   * Company product tools and write tools are not registered.
+   */
+  publicReadOnly?: boolean;
 }
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -408,7 +413,7 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
     }),
   );
 
-  server.registerTool(
+  if (!ctx.publicReadOnly) server.registerTool(
     'search_products',
     {
       title: 'Search my products',
@@ -431,7 +436,7 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
     }),
   );
 
-  server.registerTool(
+  if (!ctx.publicReadOnly) server.registerTool(
     'get_product',
     {
       title: 'Get my product',
@@ -522,6 +527,9 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
     run(ctx, 'execute_action', async (a: { action_id: string; input?: Record<string, unknown> }, ctx) => {
       const action = getRegistryAction(a.action_id);
       if (!action) return fail(new JourneyError(`Unknown action "${a.action_id}". Call list_actions for the catalog.`, 'not_found', 404));
+      if (ctx.publicReadOnly && /^(formulation|nutrition|sustainability)\./.test(action.id)) {
+        return fail(new JourneyError('This gateway returns Journey master catalog data only. No data was returned.', 'insufficient_scope', 403));
+      }
       const input = a.input ?? {};
       const missing = action.inputs.filter((field) => field.required && (input[field.key] == null || String(input[field.key]).trim() === '')).map((field) => field.key);
       if (missing.length) return fail(new JourneyError(`Missing required input(s): ${missing.join(', ')}`, 'invalid_arguments', 400));
@@ -572,7 +580,7 @@ export function registerTools(server: McpServer, ctx: ToolContext) {
     }),
   );
 
-  if (ctx.account.companyId && hasWriteAccess(ctx.account.scopes)) registerWriteTools(server, ctx);
+  if (!ctx.publicReadOnly && ctx.account.companyId && hasWriteAccess(ctx.account.scopes)) registerWriteTools(server, ctx);
 }
 
 const pending = z.object({
@@ -725,3 +733,11 @@ export const TOOL_NAMES = [
 ] as const;
 
 export const WRITE_TOOL_NAMES = ['request_quotes', 'create_watch', 'add_to_product', 'draft_spec'] as const;
+
+/** Company-scoped product reads. These return a signed-in customer's own formulations. */
+export const COMPANY_READ_TOOL_NAMES = ['search_products', 'get_product'] as const;
+
+/** Journey master/public reads exposed on the mcprush gateway. */
+export const PUBLIC_READ_TOOL_NAMES = TOOL_NAMES.filter(
+  (name) => !(COMPANY_READ_TOOL_NAMES as readonly string[]).includes(name),
+);
