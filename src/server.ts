@@ -23,7 +23,7 @@ const WRITE_INSTRUCTIONS =
 
 /** One MCP server per authenticated account context (stateless HTTP creates one per request). */
 export function createMcpServer(ctx: ToolContext): McpServer {
-  const writes = Boolean(ctx.account.companyId && hasWriteAccess(ctx.account.scopes));
+  const writes = Boolean(!ctx.publicReadOnly && ctx.account.companyId && hasWriteAccess(ctx.account.scopes));
   const server = new McpServer(SERVER_INFO, { capabilities: { tools: {}, logging: {} }, instructions: writes ? WRITE_INSTRUCTIONS : INSTRUCTIONS });
   const outer = ctx.client;
   registerTools(server, Object.create(ctx, {

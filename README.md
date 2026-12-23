@@ -5,10 +5,26 @@
 **Journey** is the official [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server from [Journey Foods](https://journeyfoods.io). It gives AI agents and assistants such as Claude, ChatGPT, Cursor, VS Code and Perplexity read-only access to Journey's food and CPG data: supplier search and comparison, ingredient nutrition and sustainability profiles, commodity and novel ingredient prices with history and forecasts, Journey Labs verified test results, and (for signed-in customers) your own product formulations.
 
 - Hosted server: `https://mcp.journeyfoods.io/mcp` (Streamable HTTP)
+- mcprush Protected Gateway: `https://mcp.journeyfoods.io/mcprush/mcp` (Streamable HTTP, `x-mcprush-token`)
 - Local package: `npx -y @journeyfoods/mcp` (stdio)
 - Docs: [docs.journeyfoods.io](https://docs.journeyfoods.io) · Website: [journeyfoods.io](https://journeyfoods.io)
 
 Read tools stay available with a read key. Write tools (`request_quotes`, `create_watch`, `add_to_product`, `draft_spec`) appear only for a company-scoped key with `journey:write`. Each write returns a pending confirmation and does not change data until a person confirms it in the Journey app. A quote request is a draft and is not sent. The anonymous public preview at `https://journeylabs.tech/mcp` does not offer write tools. Authentication is required and is never optional. Data tools accept an active Journey API key in the `x-api-key` header, or an OAuth Bearer token (`Authorization: Bearer`) from `/oauth/sign-in` issued only after Journey has confirmed that key. A request with neither credential is rejected. Discovery (`initialize`, `tools/list`, `/.well-known/*`, `/healthz`) returns no supplier, price, ingredient, product, or lab records.
+
+### mcprush Protected Gateway
+
+`POST /mcprush/mcp` is a separate Streamable HTTP endpoint for mcprush hourly listing scans. It skips OAuth. The Worker compares `x-mcprush-token` with the Worker secret `MCPRUSH_TOKEN` using a timing-safe check and fails closed with HTTP 401 and a JSON-RPC error when the secret or header is missing or invalid. `/mcp` does not accept `x-mcprush-token`. Existing `x-api-key` and OAuth on `https://mcp.journeyfoods.io/mcp` are unchanged.
+
+The gateway never forwards buyer identity or `Authorization`. Upstream Journey calls use the Worker secret `MCPRUSH_JOURNEY_API_KEY`. If that secret is unset, the gateway returns HTTP 503 and no data. Only Journey master/public read tools are listed and callable. Write tools and company product tools (`search_products`, `get_product`, `request_quotes`, `create_watch`, `add_to_product`, `draft_spec`) are excluded. Each request is aborted at 42 seconds, and the response body is capped at 256 KiB (262,144 bytes).
+
+Set the secrets on the Worker; do not put them in `worker/wrangler.jsonc`. Existing Secrets Store bindings in that file stay as they are.
+
+```bash
+npx wrangler secret put MCPRUSH_TOKEN --config worker/wrangler.jsonc
+npx wrangler secret put MCPRUSH_JOURNEY_API_KEY --config worker/wrangler.jsonc
+```
+
+Local Wrangler placeholders are in [`.dev.vars.example`](.dev.vars.example).
 
 ## Get an API key
 

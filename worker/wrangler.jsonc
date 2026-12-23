@@ -17,6 +17,11 @@
   // Do not deploy from CI. Confirm the Worker name before deploying.
   // Custom domain mcp.journeyfoods.io is a Workers domain, not a route on the script.
   // This file does not set routes, so deploy does not remove that domain.
+  // mcprush Protected Gateway secrets are Worker secrets, not Secrets Store bindings:
+  //   MCPRUSH_TOKEN              compared with the x-mcprush-token header on /mcprush/mcp
+  //   MCPRUSH_JOURNEY_API_KEY    server-side Journey read-only key for that gateway
+  // Set them with `wrangler secret put`. Do not put the values in this file.
+  // Existing secrets_store_secrets below must stay; a deploy from this file keeps them.
   "name": "journey-mcp",
   "main": "index.ts",
   // Live compatibility date. nodejs_compat is required: the Worker imports node:crypto

@@ -18,7 +18,27 @@ import { DurableLedgerStore, isLedgerNamespace } from '../src/policy/durable-led
 import { PolicyEnforcer } from '../src/policy/enforcer.js';
 import { DEFAULT_POLICY } from '../src/policy/policy.js';
 import { MemoryUsageStore } from '../src/policy/usage-store.js';
+import {
+  MCPRUSH_MCP_PATH,
+  authorizeMcprushRequest,
+  blockedMcprushCall,
+  capMcprushResponse,
+  isTimeoutError,
+  jsonRpcError,
+  mcprushAccount,
+  mcprushUnauthorized,
+  mcprushUnavailable,
+  readMcprushJourneyApiKey,
+  rpcId,
+  stripBuyerCredentials,
+  withMcprushTimeout,
+} from './mcprush.js';
 export { AccountLedger, JourneyMcp } from './durable-objects.js';
+export {
+  MCPRUSH_MCP_PATH,
+  MCPRUSH_MAX_RESPONSE_BYTES,
+  MCPRUSH_TIMEOUT_MS,
+} from './mcprush.js';
 
 /**
  * Cloudflare fallback for the Nov 2 2026 Atlas outage.
@@ -55,6 +75,10 @@ export interface WorkerEnv {
   SESSION_SECRET?: unknown;
   JOURNEY_SUPPLIER_API_KEY?: unknown;
   JOURNEY_END_USER_SIGNING_SECRET?: unknown;
+  /** Worker secret for the mcprush Protected Gateway. Compared with x-mcprush-token. */
+  MCPRUSH_TOKEN?: unknown;
+  /** Dedicated server-side Journey read-only key for /mcprush/mcp upstream calls. */
+  MCPRUSH_JOURNEY_API_KEY?: unknown;
   [key: string]: unknown;
 }
 
@@ -232,7 +256,14 @@ function recordRejection(
   });
 }
 
-async function handleMcp(request: Request, account: Account, data: JourneyData, enforcer: PolicyEnforcer, rt: Awaited<ReturnType<typeof runtime>>): Promise<Response> {
+async function handleMcp(
+  request: Request,
+  account: Account,
+  data: JourneyData,
+  enforcer: PolicyEnforcer,
+  rt: Awaited<ReturnType<typeof runtime>>,
+  opts?: { publicReadOnly?: boolean },
+): Promise<Response> {
   const server = createMcpServer({
     account,
     data,
@@ -240,6 +271,7 @@ async function handleMcp(request: Request, account: Account, data: JourneyData, 
     log: rt.log,
     usage: rt.usage,
     transport: 'worker',
+    publicReadOnly: opts?.publicReadOnly,
     client: () => ({ userAgent: request.headers.get('user-agent') ?? undefined }),
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -315,6 +347,7 @@ export default {
       }
       return res;
     }
+    if (url.pathname === MCPRUSH_MCP_PATH) return handleMcprush(request, env);
     // Discovery paths return no Journey records. Data tools are under POST /mcp.
     if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });
     if (request.method !== 'POST') {
@@ -380,3 +413,42 @@ export default {
     return handleMcp(replay, account, rt.data, enforcer, rt);
   },
 };
+
+/**
+ * mcprush Protected Gateway. Skips OAuth and x-api-key. Buyer identity is never forwarded.
+ * /mcp authentication is not consulted and is not loosened.
+ */
+async function handleMcprush(request: Request, env: WorkerEnv): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonRpcError(405, -32000, 'Method not allowed. This server is stateless; use POST.');
+  }
+  if (!(await authorizeMcprushRequest(request, env))) {
+    return mcprushUnauthorized();
+  }
+  const journeyKey = await readMcprushJourneyApiKey(env);
+  if (!journeyKey) {
+    return mcprushUnavailable('The mcprush gateway is missing MCPRUSH_JOURNEY_API_KEY. No data was returned.');
+  }
+  const parsed = await readJson(request);
+  if (!parsed) return jsonRpcError(401, -32001, 'The MCP request body must be JSON. No data was returned.');
+  const id = rpcId(parsed.body);
+  const blocked = blockedMcprushCall(parsed.body);
+  if (blocked) {
+    return jsonRpcError(200, -32601, `Tool ${blocked.name} is not available on the mcprush gateway. No change was made.`, blocked.id);
+  }
+  const replay = stripBuyerCredentials(request, parsed.raw);
+  try {
+    return await withMcprushTimeout((async () => {
+      const rt = await runtime(env);
+      const account = mcprushAccount(journeyKey);
+      const enforcer = ledgerEnforcer(env, rt.policy) ?? new PolicyEnforcer(rt.policy, new MemoryUsageStore());
+      const response = await handleMcp(replay, account, rt.data, enforcer, rt, { publicReadOnly: true });
+      return capMcprushResponse(response, id);
+    })());
+  } catch (e) {
+    if (isTimeoutError(e)) {
+      return jsonRpcError(504, -32000, 'The mcprush gateway timed out after 42 seconds. No data was returned.', id);
+    }
+    return jsonRpcError(503, -32603, 'The mcprush gateway is temporarily unavailable. No data was returned.', id);
+  }
+}
