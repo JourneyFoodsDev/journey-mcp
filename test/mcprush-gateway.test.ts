@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import worker, { FALLBACK_DEV_API_BASE, FALLBACK_MCP_API_BASE, MCPRUSH_MAX_RESPONSE_BYTES, resetWorkerRuntimeForTests } from '../worker/index.js';
+import { abortableFetch, withMcprushTimeout } from '../worker/mcprush.js';
 import { WRITE_TOOL_NAMES } from '../src/tools.js';
 import { createMemoryLedgerNamespace } from './memory-ledger.js';
 
@@ -169,6 +170,34 @@ describe('mcprush Protected Gateway at /mcprush/mcp', () => {
     const products = await post('/mcprush/mcp', { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'search_products', arguments: {} } }, { 'x-mcprush-token': TOKEN });
     expect((await products.json() as { error?: unknown }).error).toBeTruthy();
     expect(seen.some((s) => s.url.includes('/api/v1/agent/') || s.url.includes('/api/v1/product/'))).toBe(false);
+  });
+
+  it('returns 503 JSON-RPC when ACCOUNT_LEDGER is missing', async () => {
+    installFetch();
+    const { ACCOUNT_LEDGER: _omit, ...without } = env;
+    const res = await post('/mcprush/mcp', listPrices, { 'x-mcprush-token': TOKEN }, without);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ jsonrpc: '2.0', error: { code: -32001 } });
+    expect(seen.filter((s) => s.url.includes('/api/v1/commodities'))).toHaveLength(0);
+  });
+
+  it('aborts in-flight upstream work when the gateway timeout fires', async () => {
+    let aborted = false;
+    const hanging = withMcprushTimeout(async (signal) => {
+      const fetchImpl = abortableFetch(signal, (async (_input, init) => {
+        await new Promise((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          });
+        });
+        return new Response('{}');
+      }) as typeof fetch);
+      await fetchImpl('https://price.journeyfoods.io/api/v1/commodities');
+      return 'done';
+    }, 20);
+    await expect(hanging).rejects.toMatchObject({ code: 'timeout' });
+    expect(aborted).toBe(true);
   });
 
   it('enforces the 256 KiB max response size guard', async () => {

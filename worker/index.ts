@@ -14,12 +14,14 @@ import { KvSessionStore, type SessionStore } from '../src/auth/sessions.js';
 import { protectedResourceMetadata } from '../src/auth/oauth.js';
 import type { Account } from '../src/auth/account.js';
 import type { JourneyData } from '../src/api/types.js';
+import { RestJourneyData } from '../src/api/rest-adapter.js';
 import { DurableLedgerStore, isLedgerNamespace } from '../src/policy/durable-ledger.js';
 import { PolicyEnforcer } from '../src/policy/enforcer.js';
 import { DEFAULT_POLICY } from '../src/policy/policy.js';
 import { MemoryUsageStore } from '../src/policy/usage-store.js';
 import {
   MCPRUSH_MCP_PATH,
+  abortableFetch,
   authorizeMcprushRequest,
   blockedMcprushCall,
   capMcprushResponse,
@@ -28,6 +30,7 @@ import {
   mcprushAccount,
   mcprushUnauthorized,
   mcprushUnavailable,
+  throwIfAborted,
   readMcprushJourneyApiKey,
   rpcId,
   stripBuyerCredentials,
@@ -438,13 +441,20 @@ async function handleMcprush(request: Request, env: WorkerEnv): Promise<Response
   }
   const replay = stripBuyerCredentials(request, parsed.raw);
   try {
-    return await withMcprushTimeout((async () => {
+    return await withMcprushTimeout(async (signal) => {
       const rt = await runtime(env);
+      throwIfAborted(signal);
       const account = mcprushAccount(journeyKey);
-      const enforcer = ledgerEnforcer(env, rt.policy) ?? new PolicyEnforcer(rt.policy, new MemoryUsageStore());
-      const response = await handleMcp(replay, account, rt.data, enforcer, rt, { publicReadOnly: true });
+      const enforcer = ledgerEnforcer(env, rt.policy);
+      if (!enforcer) {
+        return mcprushUnavailable('Usage limits are temporarily unavailable. No data was returned.');
+      }
+      // Request-scoped client so a timeout abort cannot cancel /mcp traffic on the shared runtime.
+      const data = new RestJourneyData(rt.cfg, rt.log, abortableFetch(signal));
+      const response = await handleMcp(replay, account, data, enforcer, rt, { publicReadOnly: true });
+      throwIfAborted(signal);
       return capMcprushResponse(response, id);
-    })());
+    });
   } catch (e) {
     if (isTimeoutError(e)) {
       return jsonRpcError(504, -32000, 'The mcprush gateway timed out after 42 seconds. No data was returned.', id);

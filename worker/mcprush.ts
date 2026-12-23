@@ -109,18 +109,53 @@ export function stripBuyerCredentials(request: Request, rawBody: string): Reques
   return new Request(request.url, { method: 'POST', headers, body: rawBody });
 }
 
-export async function withMcprushTimeout<T>(work: Promise<T>, ms = MCPRUSH_TIMEOUT_MS): Promise<T> {
+function timeoutError(): Error {
+  return Object.assign(new Error('timeout'), { code: 'timeout' });
+}
+
+function combineAbortSignals(signals: AbortSignal[]): AbortSignal {
+  const live = signals.filter(Boolean);
+  if (live.length === 1) return live[0];
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(live);
+  const controller = new AbortController();
+  for (const signal of live) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      return controller.signal;
+    }
+    signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+/** Fetch wrapper that cancels upstream Journey calls when the gateway timeout fires. */
+export function abortableFetch(signal: AbortSignal, fetchImpl: typeof fetch = (input, init) => fetch(input, init)): typeof fetch {
+  return ((input: RequestInfo | URL, init?: RequestInit) => {
+    const combined = combineAbortSignals([signal, init?.signal].filter((s): s is AbortSignal => Boolean(s)));
+    return fetchImpl(input, { ...init, signal: combined });
+  }) as typeof fetch;
+}
+
+export async function withMcprushTimeout<T>(work: (signal: AbortSignal) => Promise<T>, ms = MCPRUSH_TIMEOUT_MS): Promise<T> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      work,
+      work(controller.signal),
       new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'timeout' })), ms);
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(timeoutError());
+        }, ms);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+export function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw timeoutError();
 }
 
 export async function capMcprushResponse(response: Response, id: unknown = null): Promise<Response> {
