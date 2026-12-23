@@ -8,7 +8,7 @@
 - Local package: `npx -y @journeyfoods/mcp` (stdio)
 - Docs: [docs.journeyfoods.io](https://docs.journeyfoods.io) · Website: [journeyfoods.io](https://journeyfoods.io)
 
-Every tool is read-only. Journey never creates, changes or deletes data. Authentication is required and is never optional. Data tools accept an active Journey API key in the `x-api-key` header, or an OAuth Bearer token (`Authorization: Bearer`) from `/oauth/sign-in` issued only after Journey has confirmed that key. A request with neither credential is rejected. Discovery (`initialize`, `tools/list`, `/.well-known/*`, `/healthz`) returns no supplier, price, ingredient, product, or lab records.
+Read tools stay available with a read key. Write tools (`request_quotes`, `create_watch`, `add_to_product`, `draft_spec`) appear only for a company-scoped key with `journey:write`. Each write returns a pending confirmation and does not change data until a person confirms it in the Journey app. A quote request is a draft and is not sent. The anonymous public preview at `https://journeylabs.tech/mcp` does not offer write tools. Authentication is required and is never optional. Data tools accept an active Journey API key in the `x-api-key` header, or an OAuth Bearer token (`Authorization: Bearer`) from `/oauth/sign-in` issued only after Journey has confirmed that key. A request with neither credential is rejected. Discovery (`initialize`, `tools/list`, `/.well-known/*`, `/healthz`) returns no supplier, price, ingredient, product, or lab records.
 
 ## Get an API key
 
@@ -72,6 +72,27 @@ The hosted Worker (`worker/wrangler.jsonc`) uses the live binding names and poin
 | `search_products` | Search your own products and formulations (signed-in Journey accounts) |
 | `get_product` | One of your products: summary, ingredients and nutrition panel |
 | `verify_lab_result` | Check whether an ingredient, product or supplier has a Journey Labs verified result |
+| `request_quotes` | Propose a quote draft for an ingredient. Nothing is sent. Company write key only |
+| `create_watch` | Propose a price, recall, or supplier watch. Company write key only |
+| `add_to_product` | Propose adding an ingredient to one of your product formulas. Company write key only |
+| `draft_spec` | Propose an ingredient spec draft. Not published until a person confirms. Company write key only |
+| `list_actions` | List the 12 catalog actions. Does not run them |
+| `execute_action` | Run one catalog read action. Writes are not in this catalog |
+
+### Write example
+
+A company key is created in the Journey API (`POST /api/v1/agent/keys`) by a signed-in user. The agent sends it as `x-api-key`. `JOURNEY_AGENT_API_BASE_URL` is the Journey API origin.
+
+```json
+{
+  "ingredient": "Oat flour",
+  "quantity": "1000 kg",
+  "notes": "Organic if available",
+  "idempotency_key": "quote-oat-flour-1"
+}
+```
+
+`request_quotes` returns `status: "pending_confirmation"`, `emailed: false`, and `sent: false`. The `pendingAction` object (`id`, `tool`, `summary`, `args`) is the confirmation card the Journey app already shows. Confirming in the app saves the draft. Sending still requires a person in Journey. The same `idempotency_key` and input return the original proposal.
 
 If a data source needs something this process does not have, the tool says what to set. Ingredient tools without `JOURNEY_API_KEY` link to [dev.journeyfoods.io](https://dev.journeyfoods.io). Price tools without `JOURNEY_PRICE_API_KEY` link to [price.journeyfoods.io](https://price.journeyfoods.io). Supplier tools without a supplier API base point at `https://mcp.journeyfoods.io/mcp`. Product tools need a signed-in Journey app account.
 

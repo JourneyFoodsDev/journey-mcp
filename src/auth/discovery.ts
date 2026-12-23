@@ -47,6 +47,10 @@ export function sealedJourneyData(): JourneyData {
     getPriceForecast: deny,
     searchProducts: deny,
     getProduct: deny,
+    requestQuotes: deny,
+    createWatch: deny,
+    addToProduct: deny,
+    draftSpec: deny,
     available: () => false,
   };
 }

@@ -1,4 +1,4 @@
-import { NotConnectedError, UpstreamError } from '../errors.js';
+import { JourneyError, NotConnectedError, UpstreamError } from '../errors.js';
 import type { JourneyConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import { signEndUser } from '../auth/end-user.js';
@@ -119,7 +119,7 @@ export class RestJourneyData implements JourneyData {
   readonly suppliers: JourneyHttpClient;
   readonly prices: JourneyHttpClient;
   readonly labs: JourneyHttpClient;
-  constructor(private readonly cfg: JourneyConfig, log: Logger, fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {
+  constructor(private readonly cfg: JourneyConfig, log: Logger, private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {
     this.dev = new JourneyHttpClient(cfg.apiBaseUrl, cfg.apiKey, log, fetchImpl, cfg.requestTimeoutMs, 'journey-dev-api');
     // No default key: the internal supplier backend takes x-journey-service-key, not the caller's x-api-key.
     this.suppliers = new JourneyHttpClient(cfg.supplierApiBaseUrl, undefined, log, fetchImpl, cfg.requestTimeoutMs, 'journey-supplier-api');
@@ -343,7 +343,7 @@ export class RestJourneyData implements JourneyData {
     });
   }
 
-  available(feature: 'ingredients' | 'labs' | 'products' | 'prices' | 'suppliers', cred: Credential): boolean {
+  available(feature: 'ingredients' | 'labs' | 'products' | 'prices' | 'suppliers' | 'writes', cred: Credential): boolean {
     switch (feature) {
       case 'ingredients':
         return Boolean(this.cfg.apiBaseUrl && this.devApiKey(cred));
@@ -355,7 +355,77 @@ export class RestJourneyData implements JourneyData {
         return Boolean(this.cfg.priceApiBaseUrl && this.cfg.priceApiKey);
       case 'suppliers':
         return Boolean(this.cfg.supplierApiBaseUrl);
+      case 'writes':
+        return Boolean(this.cfg.agentApiBaseUrl && cred.apiKey && cred.endUser?.companyId);
     }
+  }
+
+  /** Company write calls use the caller's key only. The service key is not sent, and the body cannot ask to send mail. */
+  private async postAgent(path: string, cred: Credential, body: Record<string, unknown>, idempotencyKey?: string): Promise<Record<string, unknown> | null> {
+    if (!this.cfg.agentApiBaseUrl || !cred.apiKey || !cred.endUser?.companyId) {
+      throw new NotConnectedError(
+        'Journey write tools',
+        'Journey write tools need JOURNEY_AGENT_API_BASE_URL and a company-scoped key. No change was made.',
+      );
+    }
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'journey-mcp/0.2',
+      'x-api-key': cred.apiKey,
+    };
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.cfg.agentApiBaseUrl.replace(/\/+$/, '')}${path}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(this.cfg.requestTimeoutMs),
+      });
+    } catch {
+      throw new UpstreamError('Journey data service is unreachable right now. No change was made.', 503, path);
+    }
+    const text = await res.text();
+    let payload: Record<string, unknown> | null = null;
+    try {
+      payload = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+    } catch {
+      throw new UpstreamError(`Journey data service returned a non-JSON response (${res.status}). No change was made.`, 502, path);
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const code = typeof payload?.error === 'string' ? payload.error : 'upstream_error';
+      const message = typeof payload?.message === 'string' ? payload.message : `Journey write was refused (${res.status}). No change was made.`;
+      throw new JourneyError(message, code, res.status);
+    }
+    return payload ?? {};
+  }
+
+  async requestQuotes(input: { ingredient: string; quantity?: string; notes?: string; supplier_id?: string; idempotency_key?: string }, cred: Credential) {
+    return this.postAgent(
+      '/api/v1/agent/quotes',
+      cred,
+      { ingredient: input.ingredient, quantity: input.quantity, notes: input.notes, supplierId: input.supplier_id },
+      input.idempotency_key,
+    );
+  }
+
+  async createWatch(input: { ingredient_id: string; signals?: string[]; idempotency_key?: string }, cred: Credential) {
+    return this.postAgent('/api/v1/agent/watches', cred, { ingredientId: input.ingredient_id, signals: input.signals }, input.idempotency_key);
+  }
+
+  async draftSpec(input: { ingredient_id: string; notes?: string; idempotency_key?: string }, cred: Credential) {
+    return this.postAgent('/api/v1/agent/specs', cred, { ingredientId: input.ingredient_id, notes: input.notes }, input.idempotency_key);
+  }
+
+  async addToProduct(input: { product_id: string; ingredient_id: string; weight?: number; unit?: string; percentage?: number; idempotency_key?: string }, cred: Credential) {
+    return this.postAgent(
+      `/api/v1/agent/products/${encodeURIComponent(input.product_id)}/ingredients`,
+      cred,
+      { ingredientId: input.ingredient_id, weight: input.weight, unit: input.unit, percentage: input.percentage },
+      input.idempotency_key,
+    );
   }
 
   private requireSession(cred: Credential): string {

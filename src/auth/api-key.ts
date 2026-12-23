@@ -1,6 +1,7 @@
 import { AuthError } from '../errors.js';
 import type { Logger } from '../logger.js';
 import { fingerprint, isInactiveStatus, isFreeTrial, FREE_TRIAL_CALL_LIMIT, FREE_TRIAL_WINDOW_MS, type Account } from './account.js';
+import { knownScopes } from './scopes.js';
 import { allowanceOwner, parsePriceAccount, readAccountQuota, type AccountQuota, type PriceAccountIdentity } from './end-user.js';
 
 export interface KeyLookupResponse {
@@ -29,6 +30,7 @@ export class ApiKeyResolver {
     private readonly priceApiBaseUrl?: string,
     private readonly devApiBaseUrl?: string,
     private readonly timeoutMs = 15_000,
+    private readonly agentApiBaseUrl?: string,
   ) {}
 
   async resolve(key: string, authMethod: Account['authMethod'] = 'api_key'): Promise<Account> {
@@ -39,6 +41,18 @@ export class ApiKeyResolver {
     const fp = fingerprint(trimmed);
     const hit = this.cache.get(fp);
     if (hit && hit.until > Date.now()) return hit.account;
+    const session = await this.lookupAgentSession(trimmed, fp);
+    if (session) {
+      const account: Account = {
+        id: `acct:${session.companyId}`,
+        companyId: session.companyId,
+        authMethod,
+        scopes: session.scopes,
+        upstreamApiKey: trimmed,
+      };
+      this.cache.set(fp, { account, until: Date.now() + this.ttlMs });
+      return account;
+    }
 
     const price = await this.lookupPrice(trimmed, fp);
     let account: Account;
@@ -68,6 +82,27 @@ export class ApiKeyResolver {
     }
     this.cache.set(fp, { account, until: Date.now() + this.ttlMs });
     return account;
+  }
+
+  /** GET {agent}/api/v1/agent/session. A miss leaves the price-feed identity unchanged. The key is not logged. */
+  private async lookupAgentSession(key: string, fp: string): Promise<{ companyId: string; scopes: string[] } | undefined> {
+    if (!this.agentApiBaseUrl) return undefined;
+    const url = `${this.agentApiBaseUrl.replace(/\/+$/, '')}/api/v1/agent/session`;
+    try {
+      const res = await this.fetchImpl(url, {
+        headers: { 'x-api-key': key, Accept: 'application/json' },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as { companyId?: unknown; scopes?: unknown };
+      const companyId = typeof body.companyId === 'string' ? body.companyId.trim() : '';
+      const scopes = knownScopes(Array.isArray(body.scopes) ? body.scopes.map((scope) => String(scope)) : []);
+      if (!companyId || scopes.length === 0) return undefined;
+      return { companyId, scopes };
+    } catch (e) {
+      this.log.warn('agent session lookup failed', { key_fp: fp, error: (e as Error).message });
+      return undefined;
+    }
   }
 
   /**

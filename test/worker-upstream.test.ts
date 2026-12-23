@@ -95,7 +95,7 @@ describe('hosted worker upstream auth', () => {
     }), env);
     expect(res.status).toBe(200);
     const body = await res.json() as { result?: { tools?: unknown[] } };
-    expect(body.result?.tools).toHaveLength(10);
+    expect(body.result?.tools).toHaveLength(12);
     expect(seen.filter((s) => s.url.includes('journey-fallback') || s.url.includes('price.journeyfoods.io'))).toHaveLength(0);
   });
 

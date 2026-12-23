@@ -64,7 +64,7 @@ describe('remote server auth (MCP authorization spec)', () => {
   it('serves discovery without a key and challenges data calls', async () => {
     const listed = await request(app).post('/mcp').set(MCP_HEADERS).send(listTools);
     expect(listed.status).toBe(200);
-    expect(listed.body.result.tools).toHaveLength(10);
+    expect(listed.body.result.tools).toHaveLength(12);
     const hello = await request(app).post('/mcp').set(MCP_HEADERS).send(init);
     expect(hello.status).toBe(200);
     const denied = await request(app).post('/mcp').set(MCP_HEADERS).send(callSupplier);
@@ -77,7 +77,7 @@ describe('remote server auth (MCP authorization spec)', () => {
     const token = await sign({ scope: 'journey:read offline_access', journey_account_id: 'c-42', journey_tier: 'startup', journey_status: 'active' });
     const r = await request(app).post('/mcp').set(MCP_HEADERS).set('Authorization', `Bearer ${token}`).send(listTools);
     expect(r.status).toBe(200);
-    expect(r.body.result.tools).toHaveLength(10);
+    expect(r.body.result.tools).toHaveLength(12);
     const call = await request(app).post('/mcp').set(MCP_HEADERS).set('Authorization', `Bearer ${token}`).send(callSupplier);
     expect(call.status).toBe(200);
     expect(call.body.result.structuredContent.supplier.id).toBe('s1');
