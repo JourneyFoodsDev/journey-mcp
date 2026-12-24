@@ -8,7 +8,6 @@ import { readSecretBinding } from '../src/auth/end-user.js';
 import { AuthError } from '../src/errors.js';
 import { fingerprint } from '../src/auth/account.js';
 import { classifyClient, safeEmit, usageWithAnalytics, type AnalyticsEngineDataset, type UsageEvent, type UsageSink } from '../src/telemetry/usage-events.js';
-import { DISCOVERY_ACCOUNT, isDiscoveryRpc, sealedJourneyData } from '../src/auth/discovery.js';
 import { completeSignIn, signInPage } from '../src/auth/sign-in.js';
 import { KvSessionStore, type SessionStore } from '../src/auth/sessions.js';
 import { protectedResourceMetadata } from '../src/auth/oauth.js';
@@ -17,8 +16,6 @@ import type { JourneyData } from '../src/api/types.js';
 import { RestJourneyData } from '../src/api/rest-adapter.js';
 import { DurableLedgerStore, isLedgerNamespace } from '../src/policy/durable-ledger.js';
 import { PolicyEnforcer } from '../src/policy/enforcer.js';
-import { DEFAULT_POLICY } from '../src/policy/policy.js';
-import { MemoryUsageStore } from '../src/policy/usage-store.js';
 import {
   MCPRUSH_MCP_PATH,
   abortableFetch,
@@ -351,7 +348,7 @@ export default {
       return res;
     }
     if (url.pathname === MCPRUSH_MCP_PATH) return handleMcprush(request, env);
-    // Discovery paths return no Journey records. Data tools are under POST /mcp.
+    // Every POST /mcp JSON-RPC method, including initialize and tools/list, requires credentials.
     if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });
     if (request.method !== 'POST') {
       return Response.json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed. This server is stateless; use POST.' }, id: null }, { status: 405 });
@@ -361,9 +358,6 @@ export default {
     const replay = new Request(request.url, { method: 'POST', headers: request.headers, body: parsed.raw });
     const started = Date.now();
     const rt = await runtime(env);
-    if (isDiscoveryRpc(parsed.body)) {
-      return handleMcp(replay, DISCOVERY_ACCOUNT, sealedJourneyData(), new PolicyEnforcer(DEFAULT_POLICY, new MemoryUsageStore()), rt);
-    }
     const apiKey = request.headers.get('x-api-key')?.trim();
     const bearer = bearerToken(request);
     const secrets = [apiKey, bearer].filter((s): s is string => Boolean(s));

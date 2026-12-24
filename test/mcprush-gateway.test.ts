@@ -72,6 +72,7 @@ function post(path: string, body: unknown, headers: Record<string, string> = {},
   }), workerEnv);
 }
 
+const init = { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } } };
 const listTools = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} };
 const listPrices = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_price_series', arguments: {} } };
 const searchIngredients = { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'search_ingredients', arguments: { query: 'oat' } } };
@@ -80,17 +81,21 @@ const searchSuppliers = { jsonrpc: '2.0', id: 4, method: 'tools/call', params: {
 describe('mcprush Protected Gateway at /mcprush/mcp', () => {
   it('returns 401 JSON-RPC when x-mcprush-token is missing', async () => {
     installFetch();
-    const res = await post('/mcprush/mcp', listPrices);
-    expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ jsonrpc: '2.0', error: { code: -32001 }, id: null });
+    for (const body of [init, listTools, listPrices]) {
+      const res = await post('/mcprush/mcp', body);
+      expect(res.status).toBe(401);
+      expect(await res.json()).toMatchObject({ jsonrpc: '2.0', error: { code: -32001 }, id: null });
+    }
     expect(seen).toHaveLength(0);
   });
 
   it('returns 401 JSON-RPC when x-mcprush-token is wrong', async () => {
     installFetch();
-    const res = await post('/mcprush/mcp', listPrices, { 'x-mcprush-token': 'wrong-token-value' });
-    expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ jsonrpc: '2.0', error: { code: -32001 } });
+    for (const body of [init, listTools, listPrices]) {
+      const res = await post('/mcprush/mcp', body, { 'x-mcprush-token': 'wrong-token-value' });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toMatchObject({ jsonrpc: '2.0', error: { code: -32001 } });
+    }
     expect(seen.filter((s) => s.url.includes('/api/v1/commodities'))).toHaveLength(0);
   });
 
@@ -103,8 +108,13 @@ describe('mcprush Protected Gateway at /mcprush/mcp', () => {
     expect(seen).toHaveLength(0);
   });
 
-  it('allows read-only data tools when x-mcprush-token is valid', async () => {
+  it('allows initialize, tools/list, and read-only data tools when x-mcprush-token is valid', async () => {
     installFetch();
+    const hello = await post('/mcprush/mcp', init, { 'x-mcprush-token': TOKEN });
+    expect(hello.status).toBe(200);
+    const helloBody = await hello.json() as { result?: { serverInfo?: { title?: string } } };
+    expect(helloBody.result?.serverInfo?.title).toBe('Journey');
+
     const listed = await post('/mcprush/mcp', listTools, { 'x-mcprush-token': TOKEN });
     expect(listed.status).toBe(200);
     const tools = ((await listed.json()) as { result?: { tools?: { name: string }[] } }).result?.tools ?? [];

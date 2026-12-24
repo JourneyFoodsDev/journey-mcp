@@ -86,17 +86,28 @@ describe('hosted worker upstream auth', () => {
     expect(supplier?.headers['x-journey-service-key']).toBe('supplier-from-store');
   });
 
-  it('lists tools without a key and does not call upstream', async () => {
+  it('returns 401 for tools/list without a key and does not call upstream data APIs', async () => {
     installFetch();
     const res = await worker.fetch(new Request('https://mcp.journeyfoods.io/mcp', {
       method: 'POST',
       headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     }), env);
+    expect(res.status).toBe(401);
+    expect(seen.filter((s) => s.url.includes('journey-fallback') || s.url.includes('price.journeyfoods.io'))).toHaveLength(0);
+  });
+
+  it('lists tools with a verified key and does not call supplier or price APIs', async () => {
+    installFetch();
+    const res = await worker.fetch(new Request('https://mcp.journeyfoods.io/mcp', {
+      method: 'POST',
+      headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json', 'x-api-key': 'caller-dev-key' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    }), env);
     expect(res.status).toBe(200);
     const body = await res.json() as { result?: { tools?: unknown[] } };
     expect(body.result?.tools).toHaveLength(12);
-    expect(seen.filter((s) => s.url.includes('journey-fallback') || s.url.includes('price.journeyfoods.io'))).toHaveLength(0);
+    expect(seen.filter((s) => s.url.includes('/api/v1/supplier/profiles') || s.url.includes('/api/v1/commodities') || s.url.includes('/ingredients/search'))).toHaveLength(0);
   });
 
   it('rejects a data call when the API key is missing and does not call upstream', async () => {

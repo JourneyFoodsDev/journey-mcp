@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `POST /mcp` requires a verified Journey API key or OAuth Bearer token for every JSON-RPC method, including `initialize` and `tools/list`. Missing, empty, or invalid credentials return HTTP 401. `/mcprush/mcp` still authenticates with `x-mcprush-token`.
 - Dedicated mcprush Protected Gateway at `POST /mcprush/mcp`. It skips OAuth, checks `x-mcprush-token` against Worker secret `MCPRUSH_TOKEN` with a timing-safe compare, and fails closed with 401. Upstream calls use Worker secret `MCPRUSH_JOURNEY_API_KEY` (503 if unset). The gateway lists and runs Journey master/public read tools only, times out at 42 seconds, and caps responses at 256 KiB. `/mcp` still requires `x-api-key` or OAuth and does not accept `x-mcprush-token`. Existing Secrets Store bindings are unchanged.
 - Company write tools `request_quotes`, `create_watch`, `add_to_product`, and `draft_spec`. They are registered only for a company-scoped key with `journey:write` (or the matching finer write scope). A read key and the anonymous public preview do not see them. Each call returns a pending confirmation. A person confirms in the Journey app. This server has no confirm tool. `request_quotes` saves a draft and does not send it. Set `JOURNEY_AGENT_API_BASE_URL` to the Journey API. It does not default to the supplier host.
 - `list_actions` and `execute_action` cover the 12 catalog actions. Read actions run directly. A write stays pending until a person confirms it.
@@ -8,7 +9,7 @@
 - The user-facing server name is Journey. The company name stays Journey Foods, and the registry id stays `io.journeyfoods/journey-ai`. Version 0.2.2. API-key clients must send an active key in `x-api-key`; OAuth clients authenticate with a Bearer token. That header is not described as optional.
 - Hosted MCP tool calls, and auth or quota rejections, write one data point to the `USAGE_EVENTS` Analytics Engine dataset `journey_mcp_usage`. The account index is an account id or a key hash. The API key is not stored. A missing binding or a failed write does not fail the call.
 - Local stdio startup keeps running when account verification times out or returns 5xx. A missing, invalid, or revoked key still exits. The hosted Worker still fails closed on every request.
-- Data tools on the hosted Worker require a Journey API key or sign-in session that Journey has confirmed. Unknown keys and verification failures fail closed and return no data. Usage caps are stored in the AccountLedger Durable Object, including across paginated supplier calls. Discovery methods stay public and return no records.
+- Data tools on the hosted Worker require a Journey API key or sign-in session that Journey has confirmed. Unknown keys and verification failures fail closed and return no data. Usage caps are stored in the AccountLedger Durable Object, including across paginated supplier calls.
 - Registry `server.json` for `io.journeyfoods/journey-ai` (streamable HTTP at https://mcp.journeyfoods.io/mcp, npm package `@journeyfoods/mcp`).
 - Server instructions, price tool descriptions, and the README say commodity and novel ingredient prices. Price tools still return a base-100 index.
 - Cap and rate-limit tool text states the limit and points at https://www.journeyfoods.io/mcp. It no longer names a plan or a checkout link.
