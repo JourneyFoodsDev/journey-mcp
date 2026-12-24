@@ -7,12 +7,8 @@ import { AuthError, JourneyError } from './errors.js';
 import { protectedResourceMetadata, type TokenVerifier } from './auth/oauth.js';
 import type { ApiKeyResolver } from './auth/api-key.js';
 import type { Account } from './auth/account.js';
-import { DISCOVERY_ACCOUNT, isDiscoveryRpc, sealedJourneyData } from './auth/discovery.js';
 import { completeSignIn, signInPage } from './auth/sign-in.js';
 import { MemorySessionStore } from './auth/sessions.js';
-import { DEFAULT_POLICY } from './policy/policy.js';
-import { PolicyEnforcer } from './policy/enforcer.js';
-import { MemoryUsageStore } from './policy/usage-store.js';
 import type { JourneyData } from './api/types.js';
 import type { Enforcer } from './policy/enforcer.js';
 import type { UsageSink } from './telemetry/usage-events.js';
@@ -32,7 +28,6 @@ export interface HttpDeps {
 declare module 'express-serve-static-core' {
   interface Request {
     journeyAccount?: Account;
-    journeyDiscovery?: boolean;
     requestId?: string;
   }
 }
@@ -94,7 +89,7 @@ export function createHttpApp(deps: HttpDeps) {
 
   const authenticate = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const apiKey = req.header('x-api-key');
+      const apiKey = req.header('x-api-key')?.trim();
       const authz = req.header('authorization');
       if (authz?.toLowerCase().startsWith('bearer ')) {
         const token = authz.slice(7).trim();
@@ -104,7 +99,7 @@ export function createHttpApp(deps: HttpDeps) {
         else if (deps.verifier) req.journeyAccount = await deps.verifier.verify(token);
         else throw new AuthError('Access token is not active.', 'invalid_token', 401);
       } else if (apiKey) {
-        req.journeyAccount = await deps.keys.resolve(apiKey.trim());
+        req.journeyAccount = await deps.keys.resolve(apiKey);
       } else {
         throw new AuthError('Sign in with Journey (OAuth) or send a Journey API key in the x-api-key header.', 'missing_credentials');
       }
@@ -117,32 +112,21 @@ export function createHttpApp(deps: HttpDeps) {
   };
 
   app.post('/mcp', (req, res, next) => {
-    if (isDiscoveryRpc(req.body)) {
-      req.journeyAccount = DISCOVERY_ACCOUNT;
-      req.journeyDiscovery = true;
-      next();
-      return;
-    }
     void authenticate(req, res, next);
   }, async (req, res) => {
     const account = req.journeyAccount!;
-    const discovery = req.journeyDiscovery === true;
-    if (!discovery) {
-      try {
-        await deps.enforcer.authorizeDataCall(account);
-      } catch (e) {
-        if (e instanceof AuthError) return challenge(res, e);
-        log.error('auth failure', { error: (e as Error).message });
-        res.status(503).json({ error: 'auth_unavailable', message: 'Authentication is temporarily unavailable.' });
-        return;
-      }
+    try {
+      await deps.enforcer.authorizeDataCall(account);
+    } catch (e) {
+      if (e instanceof AuthError) return challenge(res, e);
+      log.error('auth failure', { error: (e as Error).message });
+      res.status(503).json({ error: 'auth_unavailable', message: 'Authentication is temporarily unavailable.' });
+      return;
     }
     const ua = req.get('user-agent') ?? undefined;
     // Clients that send their MCP clientInfo name on every request (x-mcp-client-name is non-standard) are labelled by it.
     const clientName = req.get('x-mcp-client-name') ?? undefined;
-    const data = discovery ? sealedJourneyData() : deps.data;
-    const enforcer = discovery ? new PolicyEnforcer(DEFAULT_POLICY, new MemoryUsageStore()) : deps.enforcer;
-    const server = createMcpServer({ account, data, enforcer, log, usage: discovery ? undefined : deps.usage, transport: 'http', client: () => ({ name: clientName, userAgent: ua }) });
+    const server = createMcpServer({ account, data: deps.data, enforcer: deps.enforcer, log, usage: deps.usage, transport: 'http', client: () => ({ name: clientName, userAgent: ua }) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       void transport.close();

@@ -61,17 +61,34 @@ describe('remote server auth (MCP authorization spec)', () => {
     const r = await request(app).get('/.well-known/oauth-protected-resource/mcp');
     expect(r.body).toMatchObject({ resource: RESOURCE, authorization_servers: [ISSUER], scopes_supported: ['journey:read'], resource_name: 'Journey' });
   });
-  it('serves discovery without a key and challenges data calls', async () => {
-    const listed = await request(app).post('/mcp').set(MCP_HEADERS).send(listTools);
+  it('returns 401 for initialize, tools/list, and tools/call without valid credentials', async () => {
+    const methods = [init, listTools, callSupplier];
+    const cases: Array<{ headers?: Record<string, string>; query?: string }> = [
+      {},
+      { headers: { 'x-api-key': '' } },
+      { headers: { 'x-api-key': 'fake-key-test-123' } },
+      { headers: { Authorization: 'Bearer fake-token' } },
+      { query: '?api_key=fake-key-test-123' },
+    ];
+    for (const body of methods) {
+      for (const c of cases) {
+        const req = request(app).post(`/mcp${c.query ?? ''}`).set(MCP_HEADERS);
+        if (c.headers) req.set(c.headers);
+        const denied = await req.send(body);
+        expect(denied.status).toBe(401);
+        expect(denied.headers['www-authenticate']).toContain('resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/mcp"');
+        expect(JSON.stringify(denied.body)).not.toContain('s1');
+        expect(denied.body.result).toBeUndefined();
+      }
+    }
+  });
+  it('accepts a verified x-api-key for initialize and tools/list', async () => {
+    const hello = await request(app).post('/mcp').set(MCP_HEADERS).set('x-api-key', 'local-test-key').send(init);
+    expect(hello.status).toBe(200);
+    expect(hello.body.result.serverInfo.title).toBe('Journey');
+    const listed = await request(app).post('/mcp').set(MCP_HEADERS).set('x-api-key', 'local-test-key').send(listTools);
     expect(listed.status).toBe(200);
     expect(listed.body.result.tools).toHaveLength(12);
-    const hello = await request(app).post('/mcp').set(MCP_HEADERS).send(init);
-    expect(hello.status).toBe(200);
-    const denied = await request(app).post('/mcp').set(MCP_HEADERS).send(callSupplier);
-    expect(denied.status).toBe(401);
-    expect(denied.headers['www-authenticate']).toContain('resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/mcp"');
-    expect(denied.headers['www-authenticate']).toContain('scope="journey:read"');
-    expect(JSON.stringify(denied.body)).not.toContain('s1');
   });
   it('accepts a valid OAuth token for this resource and lists tools', async () => {
     const token = await sign({ scope: 'journey:read offline_access', journey_account_id: 'c-42', journey_tier: 'startup', journey_status: 'active' });
