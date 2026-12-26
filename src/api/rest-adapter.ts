@@ -3,6 +3,7 @@ import type { JourneyConfig } from '../config.js';
 import type { Logger } from '../logger.js';
 import { signEndUser } from '../auth/end-user.js';
 import { JourneyHttpClient, unwrap } from './client.js';
+import { INGREDIENT_SEARCH_UPSTREAM_LIMIT, ingredientQueryVariants, normalizeNutrientValue, rankIngredientCandidates } from './ingredient-search.js';
 import { INDEX_BASE, indexForecast, indexHistory, indexLevel, omitRawPrices, readIndex, readRawLevel } from './prices.js';
 import type { Credential, Ingredient, JourneyData, LabLookupOptions, LabResult, Price, PriceForecast, PriceSeriesSummary, Product, ProductQuery, ProductSummary, Supplier, SupplierQuery } from './types.js';
 
@@ -34,6 +35,7 @@ export const ENDPOINTS = {
 
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const num = (v: unknown) => {
+  if (typeof v === 'string' && v.trim() === '') return null;
   const n = typeof v === 'string' ? Number(v) : v;
   return typeof n === 'number' && Number.isFinite(n) ? n : null;
 };
@@ -190,11 +192,34 @@ export class RestJourneyData implements JourneyData {
     return headers;
   }
 
-  async searchIngredients(q: string, limit: number, cred: Credential): Promise<Ingredient[]> {
-    const payload = await this.dev.request(ENDPOINTS.ingredientSearch, { query: { q }, apiKey: this.devApiKey(cred), headers: this.devHeaders(cred) });
+  /**
+   * Developer API search is an unranked substring match. Fetch up to the upstream
+   * max, optionally also the singular/plural variant, then rank and trim.
+   */
+  private async fetchIngredientSearchRows(q: string, cred: Credential): Promise<Record<string, unknown>[]> {
+    const payload = await this.dev.request(ENDPOINTS.ingredientSearch, {
+      query: { q, limit: INGREDIENT_SEARCH_UPSTREAM_LIMIT },
+      apiKey: this.devApiKey(cred),
+      headers: this.devHeaders(cred),
+    });
     const rows = unwrap(payload);
     if (!Array.isArray(rows)) throw new UpstreamError('Ingredient search returned an unexpected shape.', 502, ENDPOINTS.ingredientSearch);
-    return rows.slice(0, limit).map((r) => normalizeIngredient(r as Record<string, unknown>));
+    return rows as Record<string, unknown>[];
+  }
+
+  async searchIngredients(q: string, limit: number, cred: Credential): Promise<Ingredient[]> {
+    const variants = ingredientQueryVariants(q);
+    const settled = await Promise.allSettled(variants.map((variant) => this.fetchIngredientSearchRows(variant, cred)));
+    if (settled[0].status === 'rejected') throw settled[0].reason;
+    const merged = new Map<string, Ingredient>();
+    for (const result of settled) {
+      if (result.status !== 'fulfilled') continue;
+      for (const row of result.value) {
+        const ingredient = normalizeIngredient(row);
+        if (!merged.has(ingredient.id)) merged.set(ingredient.id, ingredient);
+      }
+    }
+    return rankIngredientCandidates([...merged.values()], q).slice(0, limit);
   }
 
   async getIngredient(id: string, cred: Credential): Promise<Ingredient | null> {
@@ -211,7 +236,7 @@ export class RestJourneyData implements JourneyData {
     if (nut.status === 'fulfilled' && nut.value) {
       const n = unwrap(nut.value) as Record<string, unknown>;
       const nutrients: Record<string, string | number | null> = {};
-      for (const [k, v] of Object.entries(n ?? {})) if (!['id', 'name', '_id'].includes(k) && (typeof v === 'string' || typeof v === 'number' || v === null)) nutrients[k] = v;
+      for (const [k, v] of Object.entries(n ?? {})) if (!['id', 'name', '_id'].includes(k) && (typeof v === 'string' || typeof v === 'number' || v === null)) nutrients[k] = normalizeNutrientValue(v);
       base.nutrients = nutrients;
     }
     if (all.status === 'fulfilled' && all.value) {
