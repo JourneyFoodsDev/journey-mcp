@@ -10,3 +10,7 @@ MCPRUSH_TOKEN=
 # mcprush never forwards buyer identity or Authorization. If this secret is missing,
 # the gateway returns 503 and no data. This key is not accepted on /mcp.
 MCPRUSH_JOURNEY_API_KEY=
+
+# Optional OpenAI Apps domain verification. When set, GET /.well-known/openai-apps-challenge
+# returns this exact trimmed token as text/plain. Leave empty to keep that route at 404.
+OPENAI_APPS_CHALLENGE_TOKEN=

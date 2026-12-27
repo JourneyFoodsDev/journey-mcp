@@ -8,6 +8,7 @@ import { protectedResourceMetadata, type TokenVerifier } from './auth/oauth.js';
 import type { ApiKeyResolver } from './auth/api-key.js';
 import type { Account } from './auth/account.js';
 import { completeSignIn, signInPage } from './auth/sign-in.js';
+import { openaiAppsChallengeResponse } from './auth/openai-challenge.js';
 import { MemorySessionStore } from './auth/sessions.js';
 import type { JourneyData } from './api/types.js';
 import type { Enforcer } from './policy/enforcer.js';
@@ -63,6 +64,12 @@ export function createHttpApp(deps: HttpDeps) {
   app.get('/.well-known/oauth-protected-resource', prm);
   app.get('/.well-known/oauth-protected-resource/*', prm);
   app.get('/.well-known/mcp/server-card.json', (_req, res) => res.json(SERVER_CARD));
+  app.get('/.well-known/openai-apps-challenge', (_req, res) => {
+    const challenge = openaiAppsChallengeResponse(process.env.OPENAI_APPS_CHALLENGE_TOKEN);
+    res.status(challenge.status);
+    challenge.headers.forEach((value, key) => res.setHeader(key, value));
+    void challenge.text().then((body) => res.send(body));
+  });
   app.get('/', (_req, res) => res.json({ ...publicDiscovery(cfg.resourceUrl, true), signIn: '/oauth/sign-in' }));
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
 

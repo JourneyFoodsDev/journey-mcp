@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { connect, MockData, account } from './helpers.js';
-import { TOOL_NAMES } from '../src/tools.js';
+import { TOOL_NAMES, WRITE_TOOL_NAMES } from '../src/tools.js';
 
 describe('tool registry', () => {
   it('exposes exactly the six read-only tools with input and output schemas', async () => {
@@ -17,6 +17,22 @@ describe('tool registry', () => {
       expect(t.annotations?.destructiveHint).toBe(false);
       expect(t.annotations?.openWorldHint).toBe(false);
       expect(t.annotations?.idempotentHint).toBe(true);
+    }
+  });
+
+  it('gives all 16 tools an explicit title and boolean annotation hints', async () => {
+    const { client } = await connect({
+      account: account('startup', 'acct:write', { companyId: 'co-write', scopes: ['journey:read', 'journey:write'] }),
+    });
+    const { tools } = await client.listTools();
+    expect(tools).toHaveLength(16);
+    expect(tools.map((t) => t.name).sort()).toEqual([...TOOL_NAMES, ...WRITE_TOOL_NAMES].sort());
+    for (const t of tools) {
+      expect(t.title && t.title.length).toBeGreaterThan(3);
+      expect(t.annotations?.title).toBe(t.title);
+      expect(typeof t.annotations?.readOnlyHint).toBe('boolean');
+      expect(typeof t.annotations?.destructiveHint).toBe('boolean');
+      expect(typeof t.annotations?.openWorldHint).toBe('boolean');
     }
   });
 

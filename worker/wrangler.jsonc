@@ -21,6 +21,10 @@
   //   MCPRUSH_TOKEN              compared with the x-mcprush-token header on /mcprush/mcp
   //   MCPRUSH_JOURNEY_API_KEY    server-side Journey read-only key for that gateway
   // Set them with `wrangler secret put`. Do not put the values in this file.
+  // OPENAI_APPS_CHALLENGE_TOKEN is optional. When set, GET /.well-known/openai-apps-challenge
+  // returns the trimmed token as text/plain. When unset, that route returns 404.
+  // Set it with `wrangler secret put OPENAI_APPS_CHALLENGE_TOKEN` or as a Wrangler var.
+  // Do not put the issued value in this file.
   // Existing secrets_store_secrets below must stay; a deploy from this file keeps them.
   "name": "journey-mcp",
   "main": "index.ts",
