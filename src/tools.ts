@@ -3,6 +3,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { DEV_API_KEY_URL, HOSTED_MCP_URL, PRICE_API_KEY_URL } from './config.js';
 import { JourneyError, NotConnectedError } from './errors.js';
+import type { BillingHold, BillingMeter } from './billing/meter.js';
+import { EntitlementError } from './billing/meter.js';
 import { assertToolScope, hasWriteAccess } from './auth/scopes.js';
 import { getRegistryAction, REGISTRY_ACTIONS } from './actions/registry.js';
 import { capNotice, type Enforcer } from './policy/enforcer.js';
@@ -45,6 +47,8 @@ export interface ToolContext {
    * Company product tools and write tools are not registered.
    */
   publicReadOnly?: boolean;
+  /** Weighted prepaid and monthly call metering. Hosted requests always attach this. */
+  billing?: BillingMeter;
 }
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -58,7 +62,17 @@ function ok(structured: Record<string, unknown>): CallToolResult {
 function fail(e: unknown): CallToolResult {
   const message = e instanceof JourneyError ? e.message : 'Journey request failed. No data was returned.';
   const code = e instanceof JourneyError ? e.code : 'internal_error';
-  return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: code, message }) }] };
+  const extra = e instanceof EntitlementError && e.snapshot
+    ? {
+        plan: e.snapshot.plan,
+        mode: e.snapshot.mode,
+        balance_cents: e.snapshot.balanceCents,
+        month_calls: e.snapshot.monthCalls,
+        included_calls: Number.isFinite(e.snapshot.includedCallsPerMonth) ? e.snapshot.includedCallsPerMonth : null,
+        minimum_prepaid_usd: '5.00',
+      }
+    : {};
+  return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: code, message, ...extra }) }] };
 }
 
 /** Per-call wrapper around the enforcer that tallies the records each call returns and withholds. */
@@ -88,6 +102,7 @@ function outcomeOf(e: unknown): UsageEvent['outcome'] {
   if (code === 'cap_exceeded') return 'cap_exceeded';
   if (code === 'rate_limited') return 'rate_limited';
   if (code === 'not_connected') return 'not_connected';
+  if (code === 'entitlement_exhausted') return 'cap_exceeded';
   return 'error';
 }
 
@@ -140,10 +155,12 @@ function run<A>(ctx: ToolContext, tool: string, fn: (args: A, ctx: ToolContext) 
   return async (args: A): Promise<CallToolResult> => {
     const started = Date.now();
     const t = tallying(ctx);
+    let hold: BillingHold | undefined;
     try {
       if (ctx.prepare) await ctx.prepare();
       assertToolScope(ctx.account, tool);
       await ctx.enforcer.checkRate(ctx.account);
+      if (ctx.billing) hold = await ctx.billing.reserve(ctx.account, tool, args as Record<string, unknown>);
       const result = await fn(args, t.call);
       ctx.log.info('tool call', { tool, account: ctx.account.id, tier: ctx.account.tier ?? 'default', auth: ctx.account.authMethod, ms: Date.now() - started, outcome: result.isError ? 'error' : 'ok' });
       let code: string | undefined;
@@ -153,10 +170,14 @@ function run<A>(ctx: ToolContext, tool: string, fn: (args: A, ctx: ToolContext) 
         } catch {
           code = 'error';
         }
+        if (ctx.billing) await ctx.billing.release(ctx.account, hold);
+      } else if (ctx.billing && hold) {
+        await ctx.billing.settle(ctx.account, hold);
       }
       await emitUsage(ctx, tool, started, result.isError ? (code === 'not_connected' ? 'not_connected' : 'error') : 'ok', code, t);
       return result;
     } catch (e) {
+      if (ctx.billing) await ctx.billing.release(ctx.account, hold).catch(() => undefined);
       const level = e instanceof JourneyError && e.status < 500 ? 'warn' : 'error';
       ctx.log[level]('tool call failed', { tool, account: ctx.account.id, ms: Date.now() - started, error: e instanceof JourneyError ? e.code : 'internal_error', detail: (e as Error).message });
       await emitUsage(ctx, tool, started, outcomeOf(e), e instanceof JourneyError ? e.code : 'internal_error', t);

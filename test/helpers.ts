@@ -6,6 +6,7 @@ import { DEFAULT_POLICY, type PolicyConfig } from '../src/policy/policy.js';
 import { MemoryUsageStore } from '../src/policy/usage-store.js';
 import { silentLogger } from '../src/logger.js';
 import type { Account } from '../src/auth/account.js';
+import type { BillingMeter } from '../src/billing/meter.js';
 import type { Credential, Ingredient, JourneyData, LabResult, Price, PriceForecast, Product, ProductQuery, Supplier } from '../src/api/types.js';
 import { NotConnectedError } from '../src/errors.js';
 
@@ -131,10 +132,10 @@ export class MockData implements JourneyData {
 
 export const account = (tier: string | null = 'startup', id = 'acct:test', extra: Partial<Account> = {}): Account => ({ id, tier, authMethod: 'api_key', scopes: ['journey:read'], ...extra });
 
-export async function connect(opts: { account?: Account; data?: MockData; policy?: PolicyConfig; enforcer?: PolicyEnforcer; now?: () => number } = {}) {
+export async function connect(opts: { account?: Account; data?: MockData; policy?: PolicyConfig; enforcer?: PolicyEnforcer; now?: () => number; billing?: BillingMeter } = {}) {
   const data = opts.data ?? new MockData();
   const enforcer = opts.enforcer ?? new PolicyEnforcer(opts.policy ?? DEFAULT_POLICY, new MemoryUsageStore(), opts.now);
-  const server = createMcpServer({ account: opts.account ?? account(), data, enforcer, log: silentLogger });
+  const server = createMcpServer({ account: opts.account ?? account(), data, enforcer, log: silentLogger, billing: opts.billing });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test', version: '0' });
   await Promise.all([server.connect(a), client.connect(b)]);

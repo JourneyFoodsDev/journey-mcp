@@ -68,6 +68,9 @@ export interface PriceAccountIdentity {
   tier?: string | null;
   status?: string | null;
   role?: string | null;
+  billingMode?: string;
+  billingPlan?: string;
+  includedCalls?: number;
   /**
    * True when the payload has a company id, account id, or user id.
    * A bare `id` is not stable: the price feed describes /api/v1/account as key status, and a key id would reset caps.
@@ -110,7 +113,10 @@ export function parsePriceAccount(payload: unknown): PriceAccountIdentity {
     pick(account, ['status', 'subscriptionStatus', 'subscription_status']) ??
     null;
   const role = pick(data, ['role']) ?? pick(root, ['role']) ?? pick(account, ['role']) ?? null;
-  return { companyId, accountId, userId, tier, status, role, stable: Boolean(companyId || accountId || userId) };
+  const billingMode = pick(data, ['billingMode', 'billing_mode']) ?? pick(root, ['billingMode', 'billing_mode']) ?? pick(account, ['billingMode', 'billing_mode']);
+  const billingPlan = pick(data, ['billingPlan', 'billing_plan']) ?? pick(root, ['billingPlan', 'billing_plan']) ?? pick(account, ['billingPlan', 'billing_plan']);
+  const includedCalls = numField(data, ['includedCalls', 'included_calls']) ?? numField(root, ['includedCalls', 'included_calls']) ?? numField(account, ['includedCalls', 'included_calls']);
+  return { companyId, accountId, userId, tier, status, role, billingMode, billingPlan, includedCalls, stable: Boolean(companyId || accountId || userId) };
 }
 
 export interface AccountQuota {

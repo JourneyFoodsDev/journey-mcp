@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { AdmissionCommit } from '../src/policy/usage-store.js';
+import type { AutoReplenishSettings, BillingSnapshot, CreditRequest, CreditResult, ReserveRequest, ReserveResult } from '../src/billing/store.js';
+import type { BillingMode } from '../src/billing/pricing.js';
 
 interface SqlExec {
   exec(query: string, ...params: unknown[]): Iterable<Record<string, unknown>>;
@@ -107,6 +109,88 @@ export class AccountLedger extends DurableObject {
     return { allowed: true, used: used + 1 };
   }
 
+  async billingSnapshot(monthKey: string, includedCallsPerMonth: number, mode: BillingMode, plan: string): Promise<BillingSnapshot> {
+    const row = this.billingRow(monthKey, mode, plan);
+    return this.billingView(row, includedCallsPerMonth);
+  }
+
+  async billingReserve(req: ReserveRequest): Promise<ReserveResult> {
+    const row = this.billingRow(req.monthKey, req.mode, req.plan);
+    const existing = this.rows('SELECT kind, amount FROM billing_holds WHERE hold_id = ?', req.holdId)[0];
+    if (existing) {
+      return { allowed: true, holdId: req.holdId, kind: String(existing.kind) as 'call' | 'cents', snapshot: this.billingView(row, req.includedCallsPerMonth) };
+    }
+    if (req.costCents <= 0) return { allowed: true, kind: 'free', snapshot: this.billingView(row, req.includedCallsPerMonth) };
+    const included = req.includedCallsPerMonth;
+    const callsLeft = Number.isFinite(included) ? included - row.monthCalls - row.reservedCalls : Number.POSITIVE_INFINITY;
+    if ((req.mode === 'explore' || req.mode === 'subscription') && callsLeft > 0) {
+      this.sql().exec('UPDATE billing SET reserved_calls = reserved_calls + 1 WHERE id = 1');
+      this.sql().exec('INSERT INTO billing_holds (hold_id, kind, amount, tool, created_at) VALUES (?, ?, ?, ?, ?)', req.holdId, 'call', 1, req.tool, req.now);
+      return { allowed: true, holdId: req.holdId, kind: 'call', snapshot: this.billingView(this.billingRow(req.monthKey, req.mode, req.plan), included) };
+    }
+    if (row.balanceCents - row.reservedCents >= req.costCents) {
+      this.sql().exec('UPDATE billing SET reserved_cents = reserved_cents + ? WHERE id = 1', req.costCents);
+      this.sql().exec('INSERT INTO billing_holds (hold_id, kind, amount, tool, created_at) VALUES (?, ?, ?, ?, ?)', req.holdId, 'cents', req.costCents, req.tool, req.now);
+      return { allowed: true, holdId: req.holdId, kind: 'cents', snapshot: this.billingView(this.billingRow(req.monthKey, req.mode, req.plan), included) };
+    }
+    return { allowed: false, snapshot: this.billingView(row, included) };
+  }
+
+  async billingSettle(holdId: string, monthKey: string, includedCallsPerMonth: number, mode: BillingMode, plan: string): Promise<BillingSnapshot> {
+    const hold = this.rows('SELECT kind, amount FROM billing_holds WHERE hold_id = ?', holdId)[0];
+    if (hold) {
+      this.sql().exec('DELETE FROM billing_holds WHERE hold_id = ?', holdId);
+      if (String(hold.kind) === 'call') {
+        this.sql().exec('UPDATE billing SET reserved_calls = MAX(0, reserved_calls - 1), month_calls = month_calls + 1 WHERE id = 1');
+      } else {
+        const amount = Number(hold.amount ?? 0);
+        this.sql().exec('UPDATE billing SET reserved_cents = MAX(0, reserved_cents - ?), balance_cents = MAX(0, balance_cents - ?) WHERE id = 1', amount, amount);
+      }
+      const row = this.billingRow(monthKey, mode, plan);
+      if (row.autoReplenish && row.balanceCents < row.replenishThresholdCents) {
+        this.sql().exec('UPDATE billing SET replenish_needed = 1 WHERE id = 1');
+      }
+    }
+    return this.billingView(this.billingRow(monthKey, mode, plan), includedCallsPerMonth);
+  }
+
+  async billingRelease(holdId: string, monthKey: string, includedCallsPerMonth: number, mode: BillingMode, plan: string): Promise<BillingSnapshot> {
+    const hold = this.rows('SELECT kind, amount FROM billing_holds WHERE hold_id = ?', holdId)[0];
+    if (hold) {
+      this.sql().exec('DELETE FROM billing_holds WHERE hold_id = ?', holdId);
+      if (String(hold.kind) === 'call') this.sql().exec('UPDATE billing SET reserved_calls = MAX(0, reserved_calls - 1) WHERE id = 1');
+      else this.sql().exec('UPDATE billing SET reserved_cents = MAX(0, reserved_cents - ?) WHERE id = 1', Number(hold.amount ?? 0));
+    }
+    return this.billingView(this.billingRow(monthKey, mode, plan), includedCallsPerMonth);
+  }
+
+  async billingCredit(req: CreditRequest): Promise<CreditResult> {
+    const month = this.currentMonthKey();
+    const existingRow = this.rows('SELECT mode, plan FROM billing WHERE id = 1')[0];
+    const mode = existingRow ? this.readBillingMode() : 'payg';
+    const plan = existingRow ? this.readBillingPlan() : 'payg';
+    this.billingRow(month, mode, plan);
+    const existing = this.rows('SELECT credit_id FROM billing_credits WHERE credit_id = ?', req.creditId);
+    if (existing.length) return { credited: false, duplicate: true, snapshot: this.billingView(this.billingRow(month, mode, plan), 0) };
+    this.sql().exec('INSERT INTO billing_credits (credit_id, cents, created_at) VALUES (?, ?, ?)', req.creditId, req.cents, req.now);
+    this.sql().exec('UPDATE billing SET balance_cents = balance_cents + ? WHERE id = 1', req.cents);
+    const next = this.billingRow(month, mode, plan);
+    if (next.balanceCents >= next.replenishThresholdCents) this.sql().exec('UPDATE billing SET replenish_needed = 0 WHERE id = 1');
+    return { credited: true, duplicate: false, snapshot: this.billingView(this.billingRow(month, mode, plan), 0) };
+  }
+
+  async billingSetAutoReplenish(settings: AutoReplenishSettings, monthKey: string, includedCallsPerMonth: number, mode: BillingMode, plan: string): Promise<BillingSnapshot> {
+    this.billingRow(monthKey, mode, plan);
+    this.sql().exec(
+      'UPDATE billing SET auto_replenish = ?, replenish_threshold_cents = ?, replenish_amount_cents = ?, replenish_needed = ? WHERE id = 1',
+      settings.enabled ? 1 : 0,
+      Math.max(0, Math.floor(settings.thresholdCents)),
+      Math.max(0, Math.floor(settings.amountCents)),
+      0,
+    );
+    return this.billingView(this.billingRow(monthKey, mode, plan), includedCallsPerMonth);
+  }
+
   async assertWindow(startedAt: number | undefined, windowMs: number, now: number): Promise<{ ok: boolean }> {
     const row = this.rows('SELECT started FROM trial WHERE id = 1')[0];
     let start = row ? Number(row.started) : undefined;
@@ -126,6 +210,71 @@ export class AccountLedger extends DurableObject {
     return [...this.sql().exec(query, ...params)];
   }
 
+  private currentMonthKey(): string {
+    const d = new Date();
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+
+  private readBillingMode(): BillingMode {
+    const row = this.rows('SELECT mode FROM billing WHERE id = 1')[0];
+    const mode = String(row?.mode ?? 'explore');
+    return mode === 'payg' || mode === 'subscription' ? mode : 'explore';
+  }
+
+  private readBillingPlan(): string {
+    return String(this.rows('SELECT plan FROM billing WHERE id = 1')[0]?.plan ?? 'explore');
+  }
+
+  private billingRow(monthKey: string, mode: BillingMode, plan: string) {
+    const existing = this.rows('SELECT mode, plan, balance_cents, reserved_cents, month_key, month_calls, reserved_calls, auto_replenish, replenish_threshold_cents, replenish_amount_cents, replenish_needed FROM billing WHERE id = 1')[0];
+    if (!existing) {
+      this.sql().exec(
+        'INSERT INTO billing (id, mode, plan, balance_cents, reserved_cents, month_key, month_calls, reserved_calls, auto_replenish, replenish_threshold_cents, replenish_amount_cents, replenish_needed) VALUES (1, ?, ?, 0, 0, ?, 0, 0, 0, 0, 0, 0)',
+        mode,
+        plan,
+        monthKey,
+      );
+    } else {
+      if (String(existing.month_key) !== monthKey) {
+        this.sql().exec('UPDATE billing SET mode = ?, plan = ?, month_key = ?, month_calls = 0, reserved_calls = 0 WHERE id = 1', mode, plan, monthKey);
+      } else if (String(existing.mode) !== mode || String(existing.plan) !== plan) {
+        this.sql().exec('UPDATE billing SET mode = ?, plan = ? WHERE id = 1', mode, plan);
+      }
+    }
+    const row = this.rows('SELECT mode, plan, balance_cents, reserved_cents, month_key, month_calls, reserved_calls, auto_replenish, replenish_threshold_cents, replenish_amount_cents, replenish_needed FROM billing WHERE id = 1')[0] ?? {};
+    return {
+      mode: (String(row.mode) === 'payg' || String(row.mode) === 'subscription' ? String(row.mode) : 'explore') as BillingMode,
+      plan: String(row.plan ?? plan),
+      balanceCents: Number(row.balance_cents ?? 0),
+      reservedCents: Number(row.reserved_cents ?? 0),
+      monthKey: String(row.month_key ?? monthKey),
+      monthCalls: Number(row.month_calls ?? 0),
+      reservedCalls: Number(row.reserved_calls ?? 0),
+      autoReplenish: Number(row.auto_replenish ?? 0) === 1,
+      replenishThresholdCents: Number(row.replenish_threshold_cents ?? 0),
+      replenishAmountCents: Number(row.replenish_amount_cents ?? 0),
+      replenishNeeded: Number(row.replenish_needed ?? 0) === 1,
+    };
+  }
+
+  private billingView(row: ReturnType<AccountLedger['billingRow']>, includedCallsPerMonth: number): BillingSnapshot {
+    return {
+      accountId: '',
+      mode: row.mode,
+      plan: row.plan,
+      balanceCents: row.balanceCents,
+      reservedCents: row.reservedCents,
+      monthKey: row.monthKey,
+      monthCalls: row.monthCalls,
+      reservedCalls: row.reservedCalls,
+      includedCallsPerMonth,
+      autoReplenish: row.autoReplenish,
+      replenishThresholdCents: row.replenishThresholdCents,
+      replenishAmountCents: row.replenishAmountCents,
+      replenishNeeded: row.replenishNeeded,
+    };
+  }
+
   private sql(): SqlExec {
     const ctx = this.ctx as { storage?: { sql?: SqlExec } };
     const sql = ctx.storage?.sql;
@@ -135,6 +284,9 @@ export class AccountLedger extends DurableObject {
       sql.exec('CREATE TABLE IF NOT EXISTS hits (ts INTEGER NOT NULL)');
       sql.exec('CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)');
       sql.exec('CREATE TABLE IF NOT EXISTS trial (id INTEGER PRIMARY KEY, started INTEGER NOT NULL)');
+      sql.exec('CREATE TABLE IF NOT EXISTS billing (id INTEGER PRIMARY KEY, mode TEXT NOT NULL, plan TEXT NOT NULL, balance_cents INTEGER NOT NULL, reserved_cents INTEGER NOT NULL, month_key TEXT NOT NULL, month_calls INTEGER NOT NULL, reserved_calls INTEGER NOT NULL, auto_replenish INTEGER NOT NULL, replenish_threshold_cents INTEGER NOT NULL, replenish_amount_cents INTEGER NOT NULL, replenish_needed INTEGER NOT NULL)');
+      sql.exec('CREATE TABLE IF NOT EXISTS billing_credits (credit_id TEXT PRIMARY KEY, cents INTEGER NOT NULL, created_at INTEGER NOT NULL)');
+      sql.exec('CREATE TABLE IF NOT EXISTS billing_holds (hold_id TEXT PRIMARY KEY, kind TEXT NOT NULL, amount INTEGER NOT NULL, tool TEXT NOT NULL, created_at INTEGER NOT NULL)');
       this.ready = true;
     }
     return sql;

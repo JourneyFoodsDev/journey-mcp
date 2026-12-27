@@ -15,8 +15,11 @@ import { createOAuthProvider, hostedProtectedResourceMetadata, isOAuthProviderTo
 import type { Account } from '../src/auth/account.js';
 import type { JourneyData } from '../src/api/types.js';
 import { RestJourneyData } from '../src/api/rest-adapter.js';
-import { DurableLedgerStore, isLedgerNamespace } from '../src/policy/durable-ledger.js';
+import { DurableBillingStore, DurableLedgerStore, isLedgerNamespace } from '../src/policy/durable-ledger.js';
 import { PolicyEnforcer } from '../src/policy/enforcer.js';
+import { BillingMeter } from '../src/billing/meter.js';
+import { handleBillingRequest } from '../src/billing/http.js';
+import { loadPricing } from '../src/billing/pricing.js';
 import {
   MCPRUSH_MCP_PATH,
   abortableFetch,
@@ -82,6 +85,13 @@ export interface WorkerEnv {
   MCPRUSH_JOURNEY_API_KEY?: unknown;
   /** Optional OpenAI Apps domain-verification token. Served at /.well-known/openai-apps-challenge when set. */
   OPENAI_APPS_CHALLENGE_TOKEN?: unknown;
+  /** Shared secret for developer-portal prepaid credits at POST /billing/top-up. */
+  BILLING_CREDIT_SECRET?: unknown;
+  /** Stripe webhook signing secret for POST /billing/stripe/webhook. */
+  STRIPE_WEBHOOK_SECRET?: unknown;
+  JOURNEY_PRICING_FILE?: string;
+  MCPRUSH_BILLING_PLAN?: string;
+  MCPRUSH_INCLUDED_CALLS?: string;
   [key: string]: unknown;
 }
 
@@ -101,6 +111,7 @@ export async function loadWorkerConfig(env: WorkerEnv) {
   if (!proc.JOURNEY_APP_API_BASE_URL) proc.JOURNEY_APP_API_BASE_URL = proc.JOURNEY_SUPPLIER_API_BASE_URL;
   if (!proc.JOURNEY_PRICE_API_BASE_URL && proc.JOURNEY_PRICE_API_BASE) proc.JOURNEY_PRICE_API_BASE_URL = proc.JOURNEY_PRICE_API_BASE;
   if (!proc.MCP_RESOURCE_URL && proc.MCP_RESOURCE) proc.MCP_RESOURCE_URL = proc.MCP_RESOURCE;
+  if (!proc.JOURNEY_PRICING_FILE && typeof env.JOURNEY_PRICING_FILE === 'string') proc.JOURNEY_PRICING_FILE = env.JOURNEY_PRICING_FILE;
   const supplier = await readSecretBinding(env.JOURNEY_SUPPLIER_API_KEY);
   // Missing signing secret: leave it unset so backend calls omit the end-user headers instead of 401ing.
   const signing = await readSecretBinding(env.JOURNEY_END_USER_SIGNING_SECRET, { optional: true });
@@ -165,7 +176,7 @@ function authStatus(e: unknown, resourceMetadata: string): Response {
 export const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
-  'access-control-allow-headers': 'Authorization, Content-Type, Accept, x-api-key, mcp-session-id, mcp-protocol-version, last-event-id',
+  'access-control-allow-headers': 'Authorization, Content-Type, Accept, x-api-key, mcp-session-id, mcp-protocol-version, last-event-id, stripe-signature, x-journey-billing-secret',
   'access-control-expose-headers': 'WWW-Authenticate, mcp-session-id, mcp-protocol-version, Retry-After',
   'access-control-max-age': '86400',
 };
@@ -199,6 +210,18 @@ function sessionsOf(env: WorkerEnv): SessionStore | undefined {
 function ledgerEnforcer(env: WorkerEnv, policy: ReturnType<typeof buildRuntime>['policy']): PolicyEnforcer | undefined {
   if (!isLedgerNamespace(env.ACCOUNT_LEDGER)) return undefined;
   return new PolicyEnforcer(policy, new DurableLedgerStore(env.ACCOUNT_LEDGER));
+}
+
+function ledgerBilling(env: WorkerEnv, pricingFile?: string): BillingMeter | undefined {
+  if (!isLedgerNamespace(env.ACCOUNT_LEDGER)) return undefined;
+  return new BillingMeter(loadPricing(pricingFile), new DurableBillingStore(env.ACCOUNT_LEDGER));
+}
+
+async function billingSecrets(env: WorkerEnv) {
+  return {
+    creditSecret: await readSecretBinding(env.BILLING_CREDIT_SECRET, { optional: true }),
+    stripeWebhookSecret: await readSecretBinding(env.STRIPE_WEBHOOK_SECRET, { optional: true }),
+  };
 }
 
 async function authenticate(request: Request, env: WorkerEnv, rt: Awaited<ReturnType<typeof runtime>>): Promise<Account> {
@@ -296,7 +319,7 @@ async function handleMcp(
   data: JourneyData,
   enforcer: PolicyEnforcer,
   rt: Awaited<ReturnType<typeof runtime>>,
-  opts?: { publicReadOnly?: boolean },
+  opts?: { publicReadOnly?: boolean; billing?: BillingMeter },
 ): Promise<Response> {
   const server = createMcpServer({
     account,
@@ -306,6 +329,7 @@ async function handleMcp(
     usage: rt.usage,
     transport: 'worker',
     publicReadOnly: opts?.publicReadOnly,
+    billing: opts?.billing,
     client: () => ({ userAgent: request.headers.get('user-agent') ?? undefined }),
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -361,7 +385,8 @@ async function handleHostedMcp(request: Request, env: WorkerEnv): Promise<Respon
     return authStatus(e, resourceMetadata);
   }
   const enforcer = ledgerEnforcer(env, rt.policy);
-  if (!enforcer) {
+  const billing = ledgerBilling(env, rt.cfg.pricingFile);
+  if (!enforcer || !billing) {
     recordRejection(rt, replay, started, {
       status: 503,
       errorCode: 'ledger_unavailable',
@@ -388,7 +413,7 @@ async function handleHostedMcp(request: Request, env: WorkerEnv): Promise<Respon
     });
     return authStatus(e, resourceMetadata);
   }
-  return handleMcp(replay, account, rt.data, enforcer, rt);
+  return handleMcp(replay, account, rt.data, enforcer, rt, { billing });
 }
 
 function oauthProvider(env: WorkerEnv) {
@@ -419,6 +444,24 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
   }
   if (request.method === 'GET' && url.pathname === '/healthz') {
     return Response.json({ ok: true });
+  }
+  if (url.pathname === '/billing/pricing' || url.pathname.startsWith('/billing/')) {
+    const rt = await runtime(env);
+    let account: Account | undefined;
+    if (url.pathname === '/billing/account' || url.pathname === '/billing/auto-replenish') {
+      try {
+        account = await authenticate(request, env, rt);
+      } catch (e) {
+        return authStatus(e, resourceMetadataUrl(mcpResource(env)));
+      }
+    }
+    const billed = await handleBillingRequest(request, {
+      pricing: rt.pricing,
+      meter: ledgerBilling(env, rt.cfg.pricingFile),
+      secrets: await billingSecrets(env),
+      account,
+    });
+    if (billed) return billed;
   }
   if (request.method === 'GET' && url.pathname === '/.well-known/mcp/server-card.json') {
     return Response.json(SERVER_CARD);
@@ -514,14 +557,16 @@ async function handleMcprush(request: Request, env: WorkerEnv): Promise<Response
     return await withMcprushTimeout(async (signal) => {
       const rt = await runtime(env);
       throwIfAborted(signal);
-      const account = mcprushAccount(journeyKey);
+      const included = Number(typeof env.MCPRUSH_INCLUDED_CALLS === 'string' ? env.MCPRUSH_INCLUDED_CALLS : '');
+      const account = mcprushAccount(journeyKey, typeof env.MCPRUSH_BILLING_PLAN === 'string' ? env.MCPRUSH_BILLING_PLAN : 'developer', Number.isFinite(included) && included > 0 ? included : undefined);
       const enforcer = ledgerEnforcer(env, rt.policy);
-      if (!enforcer) {
+      const billing = ledgerBilling(env, rt.cfg.pricingFile);
+      if (!enforcer || !billing) {
         return mcprushUnavailable('Usage limits are temporarily unavailable. No data was returned.');
       }
       // Request-scoped client so a timeout abort cannot cancel /mcp traffic on the shared runtime.
       const data = new RestJourneyData(rt.cfg, rt.log, abortableFetch(signal));
-      const response = await handleMcp(replay, account, data, enforcer, rt, { publicReadOnly: true });
+      const response = await handleMcp(replay, account, data, enforcer, rt, { publicReadOnly: true, billing });
       throwIfAborted(signal);
       return capMcprushResponse(response, id);
     });

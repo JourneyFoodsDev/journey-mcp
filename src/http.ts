@@ -15,6 +15,9 @@ import type { Enforcer } from './policy/enforcer.js';
 import type { UsageSink } from './telemetry/usage-events.js';
 import { createMcpServer } from './server.js';
 import { publicDiscovery, SERVER_CARD } from './metadata.js';
+import type { BillingMeter } from './billing/meter.js';
+import { handleBillingRequest } from './billing/http.js';
+import type { PricingConfig } from './billing/pricing.js';
 
 export interface HttpDeps {
   cfg: JourneyConfig;
@@ -24,6 +27,8 @@ export interface HttpDeps {
   usage?: UsageSink;
   verifier?: TokenVerifier;
   keys: ApiKeyResolver;
+  pricing?: PricingConfig;
+  billing?: BillingMeter;
 }
 
 declare module 'express-serve-static-core' {
@@ -72,6 +77,11 @@ export function createHttpApp(deps: HttpDeps) {
   });
   app.get('/', (_req, res) => res.json({ ...publicDiscovery(cfg.resourceUrl, true), signIn: '/oauth/sign-in' }));
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
+  app.get('/billing/pricing', async (_req, res) => {
+    if (!deps.pricing) return res.status(404).json({ error: 'not_found' });
+    const response = await handleBillingRequest(new Request('http://local/billing/pricing'), { pricing: deps.pricing, meter: deps.billing, secrets: {} });
+    res.status(response?.status ?? 404).type('json').send(await (response ?? new Response('{}')).text());
+  });
 
   const sessions = new MemorySessionStore();
   app.get('/oauth/sign-in', (_req, res) => {
@@ -133,7 +143,7 @@ export function createHttpApp(deps: HttpDeps) {
     const ua = req.get('user-agent') ?? undefined;
     // Clients that send their MCP clientInfo name on every request (x-mcp-client-name is non-standard) are labelled by it.
     const clientName = req.get('x-mcp-client-name') ?? undefined;
-    const server = createMcpServer({ account, data: deps.data, enforcer: deps.enforcer, log, usage: deps.usage, transport: 'http', client: () => ({ name: clientName, userAgent: ua }) });
+    const server = createMcpServer({ account, data: deps.data, enforcer: deps.enforcer, log, usage: deps.usage, transport: 'http', billing: deps.billing, client: () => ({ name: clientName, userAgent: ua }) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       void transport.close();

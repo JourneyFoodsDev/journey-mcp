@@ -15,6 +15,9 @@ export interface SessionRecord {
   trialStartedAt?: number;
   trialWindowMs?: number;
   accessUntil?: number;
+  billingMode?: 'explore' | 'payg' | 'subscription';
+  billingPlan?: string;
+  includedCalls?: number;
 }
 
 export interface SessionStore {
@@ -35,6 +38,9 @@ export function sessionFromAccount(account: Account, now = Date.now()): SessionR
     trialStartedAt: account.trialStartedAt,
     trialWindowMs: account.trialWindowMs,
     accessUntil: account.accessUntil,
+    billingMode: account.billingMode,
+    billingPlan: account.billingPlan,
+    includedCalls: account.includedCalls,
   };
 }
 
@@ -52,6 +58,9 @@ export function accountFromSession(record: SessionRecord): Account {
     trialStartedAt: record.trialStartedAt,
     trialWindowMs: record.trialWindowMs,
     accessUntil: record.accessUntil,
+    billingMode: record.billingMode,
+    billingPlan: record.billingPlan,
+    includedCalls: record.includedCalls,
   });
 }
 

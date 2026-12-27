@@ -13,6 +13,7 @@
     "LICENSE",
     "CHANGELOG.md",
     "policy.example.json",
+    "pricing.json",
     "examples"
   ],
   "engines": {

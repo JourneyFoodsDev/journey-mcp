@@ -172,6 +172,9 @@ export class ApiKeyResolver {
       authMethod,
       scopes: ['journey:read'],
       upstreamApiKey: key,
+      billingMode: identity.billingMode === 'payg' || identity.billingMode === 'explore' || identity.billingMode === 'subscription' ? identity.billingMode : undefined,
+      billingPlan: identity.billingPlan,
+      includedCalls: identity.includedCalls,
     };
   }
 
@@ -203,6 +206,9 @@ export class ApiKeyResolver {
         scopes: ['journey:read'],
         upstreamApiKey: key,
         contractLimits: body.limits,
+        billingMode: parsed.billingMode === 'payg' || parsed.billingMode === 'explore' || parsed.billingMode === 'subscription' ? parsed.billingMode : undefined,
+        billingPlan: parsed.billingPlan,
+        includedCalls: parsed.includedCalls,
       },
     };
   }

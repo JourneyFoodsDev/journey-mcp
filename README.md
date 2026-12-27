@@ -124,6 +124,34 @@ If a data source needs something this process does not have, the tool says what 
 
 When you reach a limit, the tool states the limit and points to the Journey docs at [journeyfoods.io/mcp](https://www.journeyfoods.io/mcp). On the hosted server those caps are stored in the AccountLedger Durable Object, so a later page cannot return more distinct suppliers than the plan allows.
 
+## Billing
+
+The hosted server meters every authenticated tool call on Journey's own backend, including OAuth, API key, and mcprush gateway traffic. MCPRush gateway metering is independent of any MCPRush invoice. Prices live in [`pricing.json`](pricing.json) and can be overridden with `JOURNEY_PRICING_FILE`. `GET /billing/pricing` returns the public manifest.
+
+| Tier | Price | Examples |
+|---|---|---|
+| Discovery | $0 | `list_actions`, `list_price_series` |
+| Ingredient lookup | $0.01 | `search_ingredients`, `get_ingredient` |
+| Nutrition and sustainability | $0.02 | `verify_lab_result`, `nutrition.forProduct`, `sustainability.forProduct` |
+| Supplier intelligence | $0.05 | `search_suppliers`, `get_supplier`, `compare_suppliers`, `request_quotes` |
+| Commodity pricing and forecasts | $0.10 | `get_ingredient_price`, `create_watch` |
+| Advanced formulation analysis | $0.25 | `search_products`, `get_product`, `add_to_product`, `draft_spec` |
+
+Journey charges only after a successful tool call. Validation errors, missing records, and upstream failures are not charged.
+
+| Plan | Monthly price | Included calls |
+|---|---|---|
+| Explore | $0 | 50 per month, hard cap |
+| Prepaid pay per call | $0 subscription | Weighted deduction from prepaid balance. Minimum top-up $5.00 |
+| Developer | $5 | 50 |
+| Supplier | $69 | 500 |
+| Fresh | $229 | 2,500 |
+| Growth | $575 | 10,000 |
+| Group | $999 | 25,000 |
+| Enterprise | Custom | Custom monthly limits for high-volume Journey MCP access. Operational data licensing is available for Enterprise |
+
+When included calls or prepaid balance are exhausted, the tool returns `entitlement_exhausted` and explains how to add a prepaid balance of at least $5.00 or upgrade. There is no silent overage. Prepaid credits are stored per company or account on AccountLedger. `POST /billing/top-up` credits a balance when `BILLING_CREDIT_SECRET` matches. `POST /billing/stripe/webhook` accepts `checkout.session.completed`, `payment_intent.succeeded`, and `invoice.paid` when `STRIPE_WEBHOOK_SECRET` is set. Duplicate credit ids are ignored.
+
 ## Configuration
 
 See [`.env.example`](.env.example). Keys come from the environment, and no keys are stored in code. Each key is only sent to the service that issued it. The developer API defaults to `https://devapi.journeyfoods.io` (`x-api-key`). The price feed defaults to `https://price.journeyfoods.io` (`/api/v1/commodities`). Supplier data has no default URL. The policy file format is shown in [`policy.example.json`](policy.example.json).
