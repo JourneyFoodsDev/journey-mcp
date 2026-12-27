@@ -21,10 +21,12 @@ const env = {
 const init = { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } } };
 const listTools = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} };
 const listPrices = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_price_series', arguments: {} } };
+const ping = { jsonrpc: '2.0', id: 3, method: 'ping', params: {} };
 const methods = [
   ['initialize', init],
   ['tools/list', listTools],
   ['tools/call', listPrices],
+  ['ping', ping],
 ] as const;
 
 afterEach(() => {
@@ -68,6 +70,7 @@ describe('POST /mcp requires credentials for every JSON-RPC method', () => {
         installFetch();
         const res = await post(cred.path, body, cred.headers);
         expect(res.status).toBe(401);
+        expect(res.headers.get('www-authenticate')).toContain('resource_metadata="https://mcp.journeyfoods.io/.well-known/oauth-protected-resource/mcp"');
         const payload = await res.json() as { result?: unknown; error?: { code?: number } };
         expect(payload.result).toBeUndefined();
         expect(payload.error?.code).toBe(-32001);

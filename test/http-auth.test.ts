@@ -61,6 +61,14 @@ describe('remote server auth (MCP authorization spec)', () => {
     const r = await request(app).get('/.well-known/oauth-protected-resource/mcp');
     expect(r.body).toMatchObject({ resource: RESOURCE, authorization_servers: [ISSUER], scopes_supported: ['journey:read'], resource_name: 'Journey' });
   });
+  it('returns 404 for the OpenAI challenge when the token is unset', async () => {
+    const previous = process.env.OPENAI_APPS_CHALLENGE_TOKEN;
+    delete process.env.OPENAI_APPS_CHALLENGE_TOKEN;
+    const r = await request(app).get('/.well-known/openai-apps-challenge');
+    expect(r.status).toBe(404);
+    if (previous === undefined) delete process.env.OPENAI_APPS_CHALLENGE_TOKEN;
+    else process.env.OPENAI_APPS_CHALLENGE_TOKEN = previous;
+  });
   it('returns 401 for initialize, tools/list, and tools/call without valid credentials', async () => {
     const methods = [init, listTools, callSupplier];
     const cases: Array<{ headers?: Record<string, string>; query?: string }> = [

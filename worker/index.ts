@@ -10,7 +10,8 @@ import { fingerprint } from '../src/auth/account.js';
 import { classifyClient, safeEmit, usageWithAnalytics, type AnalyticsEngineDataset, type UsageEvent, type UsageSink } from '../src/telemetry/usage-events.js';
 import { completeSignIn, signInPage } from '../src/auth/sign-in.js';
 import { KvSessionStore, type SessionStore } from '../src/auth/sessions.js';
-import { protectedResourceMetadata } from '../src/auth/oauth.js';
+import { openaiAppsChallengeResponse } from '../src/auth/openai-challenge.js';
+import { createOAuthProvider, hostedProtectedResourceMetadata, isOAuthProviderToken, mcpResource, resourceMetadataUrl } from './oauth.js';
 import type { Account } from '../src/auth/account.js';
 import type { JourneyData } from '../src/api/types.js';
 import { RestJourneyData } from '../src/api/rest-adapter.js';
@@ -79,6 +80,8 @@ export interface WorkerEnv {
   MCPRUSH_TOKEN?: unknown;
   /** Dedicated server-side Journey read-only key for /mcprush/mcp upstream calls. */
   MCPRUSH_JOURNEY_API_KEY?: unknown;
+  /** Optional OpenAI Apps domain-verification token. Served at /.well-known/openai-apps-challenge when set. */
+  OPENAI_APPS_CHALLENGE_TOKEN?: unknown;
   [key: string]: unknown;
 }
 
@@ -131,29 +134,60 @@ export function resetWorkerRuntimeForTests(): void {
   runtimePromise = undefined;
 }
 
-const AUTH_HEADER = 'Bearer realm="Journey", error="invalid_token", error_description="Send a verified Journey API key in x-api-key, or sign in at /oauth/sign-in. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io"';
+function wwwAuthenticate(resourceMetadata: string): string {
+  return `Bearer realm="Journey", error="invalid_token", error_description="Send a verified Journey API key in x-api-key, or sign in at /oauth/sign-in. Keys are checked with Journey before any data is returned. Get a key at https://price.journeyfoods.io", resource_metadata="${resourceMetadata}"`;
+}
 
-function authResponse(status: number, message: string): Response {
+function authResponse(status: number, message: string, resourceMetadata: string): Response {
   return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code: status === 403 ? -32003 : -32001, message }, id: null }), {
     status,
     headers: {
       'content-type': 'application/json',
       'cache-control': 'no-store',
-      'www-authenticate': AUTH_HEADER,
+      'www-authenticate': wwwAuthenticate(resourceMetadata),
     },
   });
 }
 
-function unauthorized(message = 'Authentication required. Send a verified Journey API key in the x-api-key header.'): Response {
-  return authResponse(401, message);
+function unauthorized(resourceMetadata: string, message = 'Authentication required. Send a verified Journey API key in the x-api-key header.'): Response {
+  return authResponse(401, message, resourceMetadata);
 }
 
-function authStatus(e: unknown): Response {
+function authStatus(e: unknown, resourceMetadata: string): Response {
   if (e instanceof AuthError) {
     const status = e.status === 403 ? 403 : e.status >= 500 ? 503 : 401;
-    return authResponse(status, e.message);
+    return authResponse(status, e.message, resourceMetadata);
   }
-  return authResponse(503, 'Authentication is temporarily unavailable. No data was returned.');
+  return authResponse(503, 'Authentication is temporarily unavailable. No data was returned.', resourceMetadata);
+}
+
+/** CORS for browser-based MCP clients and connector setup. Credentials are headers, never cookies, on /mcp. */
+export const CORS_HEADERS: Record<string, string> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+  'access-control-allow-headers': 'Authorization, Content-Type, Accept, x-api-key, mcp-session-id, mcp-protocol-version, last-event-id',
+  'access-control-expose-headers': 'WWW-Authenticate, mcp-session-id, mcp-protocol-version, Retry-After',
+  'access-control-max-age': '86400',
+};
+
+function withCors(response: Response, request: Request): Response {
+  const url = new URL(request.url);
+  // The sign-in page is a top-level page, not an API.
+  if (url.pathname === '/authorize') return response;
+  const out = new Response(response.body, response);
+  for (const [k, v] of Object.entries(CORS_HEADERS)) if (!out.headers.has(k)) out.headers.set(k, v);
+  return out;
+}
+
+function fallbackCtx(ctx?: ExecutionContext): ExecutionContext {
+  return ctx ?? ({ waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext);
+}
+
+function oauthProtocolPath(pathname: string): boolean {
+  return pathname === '/.well-known/oauth-authorization-server'
+    || pathname === '/register'
+    || pathname === '/authorize'
+    || pathname === '/token';
 }
 
 function sessionsOf(env: WorkerEnv): SessionStore | undefined {
@@ -294,120 +328,162 @@ async function readJson(request: Request): Promise<{ raw: string; body: unknown 
   }
 }
 
-export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
-    const url = new URL(request.url);
-    if (request.method === 'GET' && url.pathname === '/') {
-      return Response.json({ ...publicDiscovery(`${url.origin}/mcp`, true), signIn: `${url.origin}/oauth/sign-in` });
-    }
-    if (request.method === 'GET' && url.pathname === '/healthz') {
-      return Response.json({ ok: true });
-    }
-    if (request.method === 'GET' && url.pathname === '/.well-known/mcp/server-card.json') {
-      return Response.json(SERVER_CARD);
-    }
-    if (request.method === 'GET' && (url.pathname === '/.well-known/oauth-protected-resource' || url.pathname.startsWith('/.well-known/oauth-protected-resource/'))) {
-      const rt = await runtime(env);
-      return Response.json(protectedResourceMetadata(rt.cfg));
-    }
-    if (url.pathname === '/oauth/sign-in') {
-      if (request.method === 'GET') return signInPage();
-      if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
-      const rt = await runtime(env);
-      const contentType = request.headers.get('content-type') ?? '';
-      let apiKey: string | undefined;
-      if (contentType.includes('application/json')) {
-        const parsed = await readJson(request);
-        const body = parsed?.body as { api_key?: unknown } | undefined;
-        apiKey = typeof body?.api_key === 'string' ? body.api_key : undefined;
-      } else {
-        const form = await request.formData().catch(() => undefined);
-        const value = form?.get('api_key');
-        apiKey = typeof value === 'string' ? value : undefined;
-      }
-      const started = Date.now();
-      const res = await completeSignIn(apiKey, { resolve: (key) => rt.keys.resolve(key), sessions: sessionsOf(env) });
-      if (res.status >= 400) {
-        let errorCode = 'invalid_api_key';
-        try {
-          const body = await res.clone().json() as { error?: unknown };
-          if (typeof body.error === 'string' && (!apiKey || !body.error.includes(apiKey))) errorCode = body.error.slice(0, 64);
-        } catch {
-          /* the status is enough when the body is not JSON */
-        }
-        recordRejection(rt, request, started, {
-          status: res.status,
-          errorCode,
-          accountId: accountIndex(undefined, apiKey),
-          tier: 'unknown',
-          tool: 'oauth/sign-in',
-          auth: 'api_key',
-          secrets: apiKey ? [apiKey] : [],
-        });
-      }
-      return res;
-    }
-    if (url.pathname === MCPRUSH_MCP_PATH) return handleMcprush(request, env);
-    // Every POST /mcp JSON-RPC method, including initialize and tools/list, requires credentials.
-    if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });
-    if (request.method !== 'POST') {
-      return Response.json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed. This server is stateless; use POST.' }, id: null }, { status: 405 });
-    }
-    const parsed = await readJson(request);
-    if (!parsed) return unauthorized('The MCP request body must be JSON. No data was returned.');
-    const replay = new Request(request.url, { method: 'POST', headers: request.headers, body: parsed.raw });
-    const started = Date.now();
+/** One MCP request. x-api-key, session bearer tokens, and OAuth grants that unwrap to a key all end here. */
+async function handleHostedMcp(request: Request, env: WorkerEnv): Promise<Response> {
+  const resourceMetadata = resourceMetadataUrl(mcpResource(env));
+  if (request.method !== 'POST') {
+    return Response.json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed. This server is stateless; use POST.' }, id: null }, { status: 405 });
+  }
+  const parsed = await readJson(request);
+  if (!parsed) return unauthorized(resourceMetadata, 'The MCP request body must be JSON. No data was returned.');
+  const replay = new Request(request.url, { method: 'POST', headers: request.headers, body: parsed.raw });
+  const started = Date.now();
+  const rt = await runtime(env);
+  const apiKey = request.headers.get('x-api-key')?.trim();
+  const bearer = bearerToken(request);
+  const secrets = [apiKey, bearer].filter((s): s is string => Boolean(s));
+  const tool = callToolName(parsed.body, secrets);
+  const presentedAuth: UsageEvent['auth'] = bearer ? 'oauth' : 'api_key';
+  let account: Account;
+  try {
+    account = await authenticate(replay, env, rt);
+  } catch (e) {
+    const status = e instanceof AuthError ? (e.status === 403 ? 403 : e.status >= 500 ? 503 : 401) : 503;
+    recordRejection(rt, replay, started, {
+      status,
+      errorCode: e instanceof AuthError ? e.code : 'account_lookup_failed',
+      accountId: accountIndex(undefined, apiKey),
+      tier: 'unknown',
+      tool,
+      auth: presentedAuth,
+      secrets,
+    });
+    return authStatus(e, resourceMetadata);
+  }
+  const enforcer = ledgerEnforcer(env, rt.policy);
+  if (!enforcer) {
+    recordRejection(rt, replay, started, {
+      status: 503,
+      errorCode: 'ledger_unavailable',
+      accountId: accountIndex(account, apiKey),
+      tier: account.tier ?? 'unknown',
+      tool,
+      auth: account.authMethod,
+      secrets,
+    });
+    return authResponse(503, 'Usage limits are temporarily unavailable. No data was returned.', resourceMetadata);
+  }
+  try {
+    await enforcer.authorizeDataCall(account);
+  } catch (e) {
+    const status = e instanceof AuthError ? (e.status === 403 ? 403 : e.status >= 500 ? 503 : 401) : 503;
+    recordRejection(rt, replay, started, {
+      status,
+      errorCode: e instanceof AuthError ? e.code : 'ledger_unavailable',
+      accountId: accountIndex(account, apiKey),
+      tier: account.tier ?? 'unknown',
+      tool,
+      auth: account.authMethod,
+      secrets,
+    });
+    return authStatus(e, resourceMetadata);
+  }
+  return handleMcp(replay, account, rt.data, enforcer, rt);
+}
+
+function oauthProvider(env: WorkerEnv) {
+  return createOAuthProvider(env, {
+    serveMcp: async (request, apiEnv, apiKey) => {
+      const raw = await request.text();
+      const headers = new Headers(request.headers);
+      headers.set('x-api-key', apiKey);
+      headers.delete('authorization');
+      return handleHostedMcp(new Request(request.url, { method: request.method, headers, body: raw }), apiEnv);
+    },
+    resolveKey: async (e, key) => (await runtime(e)).keys.resolve(key),
+  });
+}
+
+async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+  const url = new URL(request.url);
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
+  if (request.method === 'GET' && url.pathname === '/') {
+    return Response.json({
+      ...publicDiscovery(`${url.origin}/mcp`, true),
+      signIn: `${url.origin}/oauth/sign-in`,
+      oauth: {
+        protected_resource_metadata: resourceMetadataUrl(mcpResource(env)),
+        authorization_server: `${url.origin}/.well-known/oauth-authorization-server`,
+      },
+    });
+  }
+  if (request.method === 'GET' && url.pathname === '/healthz') {
+    return Response.json({ ok: true });
+  }
+  if (request.method === 'GET' && url.pathname === '/.well-known/mcp/server-card.json') {
+    return Response.json(SERVER_CARD);
+  }
+  if (request.method === 'GET' && url.pathname === '/.well-known/openai-apps-challenge') {
+    return openaiAppsChallengeResponse(await readSecretBinding(env.OPENAI_APPS_CHALLENGE_TOKEN, { optional: true }));
+  }
+  if (request.method === 'GET' && (url.pathname === '/.well-known/oauth-protected-resource' || url.pathname.startsWith('/.well-known/oauth-protected-resource/'))) {
+    return Response.json(hostedProtectedResourceMetadata(env));
+  }
+  if (url.pathname === '/oauth/sign-in') {
+    if (request.method === 'GET') return signInPage();
+    if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
     const rt = await runtime(env);
-    const apiKey = request.headers.get('x-api-key')?.trim();
-    const bearer = bearerToken(request);
-    const secrets = [apiKey, bearer].filter((s): s is string => Boolean(s));
-    const tool = callToolName(parsed.body, secrets);
-    const presentedAuth: UsageEvent['auth'] = bearer ? 'oauth' : 'api_key';
-    let account: Account;
-    try {
-      account = await authenticate(replay, env, rt);
-    } catch (e) {
-      const status = e instanceof AuthError ? (e.status === 403 ? 403 : e.status >= 500 ? 503 : 401) : 503;
-      recordRejection(rt, replay, started, {
-        status,
-        errorCode: e instanceof AuthError ? e.code : 'account_lookup_failed',
+    const contentType = request.headers.get('content-type') ?? '';
+    let apiKey: string | undefined;
+    if (contentType.includes('application/json')) {
+      const parsed = await readJson(request);
+      const body = parsed?.body as { api_key?: unknown } | undefined;
+      apiKey = typeof body?.api_key === 'string' ? body.api_key : undefined;
+    } else {
+      const form = await request.formData().catch(() => undefined);
+      const value = form?.get('api_key');
+      apiKey = typeof value === 'string' ? value : undefined;
+    }
+    const started = Date.now();
+    const res = await completeSignIn(apiKey, { resolve: (key) => rt.keys.resolve(key), sessions: sessionsOf(env) });
+    if (res.status >= 400) {
+      let errorCode = 'invalid_api_key';
+      try {
+        const body = await res.clone().json() as { error?: unknown };
+        if (typeof body.error === 'string' && (!apiKey || !body.error.includes(apiKey))) errorCode = body.error.slice(0, 64);
+      } catch {
+        /* the status is enough when the body is not JSON */
+      }
+      recordRejection(rt, request, started, {
+        status: res.status,
+        errorCode,
         accountId: accountIndex(undefined, apiKey),
         tier: 'unknown',
-        tool,
-        auth: presentedAuth,
-        secrets,
+        tool: 'oauth/sign-in',
+        auth: 'api_key',
+        secrets: apiKey ? [apiKey] : [],
       });
-      return authStatus(e);
     }
-    const enforcer = ledgerEnforcer(env, rt.policy);
-    if (!enforcer) {
-      recordRejection(rt, replay, started, {
-        status: 503,
-        errorCode: 'ledger_unavailable',
-        accountId: accountIndex(account, apiKey),
-        tier: account.tier ?? 'unknown',
-        tool,
-        auth: account.authMethod,
-        secrets,
-      });
-      return authResponse(503, 'Usage limits are temporarily unavailable. No data was returned.');
-    }
-    try {
-      await enforcer.authorizeDataCall(account);
-    } catch (e) {
-      const status = e instanceof AuthError ? (e.status === 403 ? 403 : e.status >= 500 ? 503 : 401) : 503;
-      recordRejection(rt, replay, started, {
-        status,
-        errorCode: e instanceof AuthError ? e.code : 'ledger_unavailable',
-        accountId: accountIndex(account, apiKey),
-        tier: account.tier ?? 'unknown',
-        tool,
-        auth: account.authMethod,
-        secrets,
-      });
-      return authStatus(e);
-    }
-    return handleMcp(replay, account, rt.data, enforcer, rt);
+    return res;
+  }
+  if (url.pathname === MCPRUSH_MCP_PATH) return handleMcprush(request, env);
+  if (oauthProtocolPath(url.pathname)) {
+    if (!env.OAUTH_KV) return Response.json({ error: 'not_found' }, { status: 404 });
+    return oauthProvider(env).fetch(request, env as never, ctx);
+  }
+  // Every POST /mcp JSON-RPC method, including initialize and tools/list, requires credentials.
+  if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });
+  const bearer = bearerToken(request);
+  // OAuth grants unwrap to the pasted key, then follow the same verified x-api-key path.
+  if (bearer && isOAuthProviderToken(bearer) && env.OAUTH_KV) {
+    return oauthProvider(env).fetch(request, env as never, ctx);
+  }
+  return handleHostedMcp(request, env);
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
+    return withCors(await route(request, env, fallbackCtx(ctx)), request);
   },
 };
 

@@ -14,7 +14,7 @@ const PAGE = `<!doctype html>
   p { line-height: 1.45; }
   label { display: block; margin: 1.25rem 0 0.35rem; }
   input { width: 100%; box-sizing: border-box; padding: 0.6rem 0.7rem; font: inherit; }
-  button { margin-top: 1rem; background: #1c1915; color: #fff; border: 0; padding: 0.65rem 1rem; font: inherit; cursor: pointer; }
+  button { margin-top: 1rem; background: #0038EE; color: #fff; border: 0; padding: 0.65rem 1rem; font: inherit; cursor: pointer; }
 </style>
 <main>
   <h1>Sign in to Journey</h1>
