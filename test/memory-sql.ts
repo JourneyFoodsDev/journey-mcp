@@ -6,7 +6,7 @@ export function createMemorySql() {
   const trial: { id: number; started: number }[] = [];
   let billing: Record<string, unknown> | undefined;
   const credits = new Set<string>();
-  const holds = new Map<string, { kind: string; amount: number; tool: string; created_at: number }>();
+  const holds = new Map<string, { kind: string; amount: number; tool: string; created_at: number; month_key?: string }>();
 
   function billingSelect() {
     return billing ? [{ ...billing }] : [];
@@ -50,6 +50,11 @@ export function createMemorySql() {
       const row = calls.find((call) => call.id === 1);
       if (row) row.n += 1;
       else calls.push({ id: 1, n: 1 });
+      return [];
+    }
+    if (q.startsWith('UPDATE calls SET n = MAX(0, n - 1)')) {
+      const row = calls.find((call) => call.id === 1);
+      if (row) row.n = Math.max(0, row.n - 1);
       return [];
     }
     if (q.startsWith('SELECT started FROM trial')) {
@@ -129,13 +134,13 @@ export function createMemorySql() {
       if (billing) billing.balance_cents = Number(billing.balance_cents ?? 0) + Number(params[0]);
       return [];
     }
-    if (q.startsWith('UPDATE billing SET mode = ?, plan = ?, month_key = ?')) {
+    if (q.startsWith('UPDATE billing SET mode = ?, plan = ?, month_key = ?, month_calls = 0, reserved_calls = ?')) {
       if (billing) {
         billing.mode = params[0];
         billing.plan = params[1];
         billing.month_key = params[2];
         billing.month_calls = 0;
-        billing.reserved_calls = 0;
+        billing.reserved_calls = Number(params[3] ?? 0);
       }
       return [];
     }
@@ -155,14 +160,21 @@ export function createMemorySql() {
       }
       return [];
     }
-    if (q.startsWith('SELECT kind, amount FROM billing_holds')) {
+    if (q.startsWith('SELECT kind, amount FROM billing_holds') || q.startsWith('SELECT kind, amount, month_key FROM billing_holds')) {
       const hold = holds.get(String(params[0]));
-      return hold ? [{ kind: hold.kind, amount: hold.amount }] : [];
+      return hold ? [{ kind: hold.kind, amount: hold.amount, month_key: hold.month_key }] : [];
+    }
+    if (q.startsWith('SELECT hold_id, kind, amount, created_at, month_key FROM billing_holds')) {
+      return [...holds.entries()].map(([hold_id, hold]) => ({ hold_id, ...hold }));
+    }
+    if (q.startsWith('SELECT hold_id FROM billing_holds WHERE kind')) {
+      return [...holds.entries()].filter(([, hold]) => hold.kind === params[0]).map(([hold_id]) => ({ hold_id }));
     }
     if (q.startsWith('INSERT INTO billing_holds')) {
-      holds.set(String(params[0]), { kind: String(params[1]), amount: Number(params[2]), tool: String(params[3]), created_at: Number(params[4]) });
+      holds.set(String(params[0]), { kind: String(params[1]), amount: Number(params[2]), tool: String(params[3]), created_at: Number(params[4]), month_key: params[5] ? String(params[5]) : undefined });
       return [];
     }
+    if (q.startsWith('ALTER TABLE billing_holds')) return [];
     if (q.startsWith('DELETE FROM billing_holds')) {
       holds.delete(String(params[0]));
       return [];

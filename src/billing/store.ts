@@ -65,10 +65,14 @@ export interface BillingStore {
   setAutoReplenish(accountId: string, settings: AutoReplenishSettings, monthKey: string, includedCallsPerMonth: number, mode: BillingMode, plan: string): Promise<BillingSnapshot>;
 }
 
+export const BILLING_HOLD_TTL_MS = 120_000;
+
 interface Hold {
   holdId: string;
   kind: 'call' | 'cents';
   amount: number;
+  createdAt: number;
+  monthKey: string;
 }
 
 interface AccountBilling {
@@ -105,13 +109,23 @@ function empty(monthKey: string, mode: BillingMode, plan: string): AccountBillin
   };
 }
 
-function rotate(row: AccountBilling, monthKey: string, mode: BillingMode, plan: string) {
+function expireHolds(row: AccountBilling, now: number) {
+  for (const [id, hold] of [...row.holds.entries()]) {
+    if (now - hold.createdAt < BILLING_HOLD_TTL_MS) continue;
+    row.holds.delete(id);
+    if (hold.kind === 'call' && hold.monthKey === row.monthKey) row.reservedCalls = Math.max(0, row.reservedCalls - 1);
+    if (hold.kind === 'cents') row.reservedCents = Math.max(0, row.reservedCents - hold.amount);
+  }
+}
+
+function rotate(row: AccountBilling, monthKey: string, mode: BillingMode, plan: string, now = Date.now()) {
+  expireHolds(row, now);
   row.mode = mode;
   row.plan = plan;
   if (row.monthKey !== monthKey) {
     row.monthKey = monthKey;
     row.monthCalls = 0;
-    row.reservedCalls = 0;
+    row.reservedCalls = [...row.holds.values()].filter((hold) => hold.kind === 'call').length;
   }
 }
 
@@ -145,6 +159,7 @@ function remainingCalls(row: AccountBilling, included: number): number {
 /** In-memory billing store for tests and local HTTP. Isolation is by account id. */
 export class MemoryBillingStore implements BillingStore {
   private readonly accounts = new Map<string, AccountBilling>();
+  constructor(private readonly now: () => number = Date.now) {}
 
   private row(accountId: string, monthKey: string, mode: BillingMode, plan: string): AccountBilling {
     let row = this.accounts.get(accountId);
@@ -152,7 +167,7 @@ export class MemoryBillingStore implements BillingStore {
       row = empty(monthKey, mode, plan);
       this.accounts.set(accountId, row);
     }
-    rotate(row, monthKey, mode, plan);
+    rotate(row, monthKey, mode, plan, this.now());
     return row;
   }
 
@@ -171,12 +186,12 @@ export class MemoryBillingStore implements BillingStore {
     const callsLeft = remainingCalls(row, req.includedCallsPerMonth);
     if ((req.mode === 'explore' || req.mode === 'subscription') && callsLeft > 0) {
       row.reservedCalls += 1;
-      row.holds.set(req.holdId, { holdId: req.holdId, kind: 'call', amount: 1 });
+      row.holds.set(req.holdId, { holdId: req.holdId, kind: 'call', amount: 1, createdAt: req.now, monthKey: req.monthKey });
       return { allowed: true, holdId: req.holdId, kind: 'call', snapshot: view(accountId, row, req.includedCallsPerMonth) };
     }
     if (availableCents(row) >= req.costCents && (req.mode === 'payg' || req.mode === 'explore' || req.mode === 'subscription')) {
       row.reservedCents += req.costCents;
-      row.holds.set(req.holdId, { holdId: req.holdId, kind: 'cents', amount: req.costCents });
+      row.holds.set(req.holdId, { holdId: req.holdId, kind: 'cents', amount: req.costCents, createdAt: req.now, monthKey: req.monthKey });
       return { allowed: true, holdId: req.holdId, kind: 'cents', snapshot: view(accountId, row, req.includedCallsPerMonth) };
     }
     return { allowed: false, snapshot: view(accountId, row, req.includedCallsPerMonth) };
@@ -188,8 +203,10 @@ export class MemoryBillingStore implements BillingStore {
     if (hold) {
       row.holds.delete(holdId);
       if (hold.kind === 'call') {
-        row.reservedCalls = Math.max(0, row.reservedCalls - 1);
-        row.monthCalls += 1;
+        if (hold.monthKey === row.monthKey) {
+          row.reservedCalls = Math.max(0, row.reservedCalls - 1);
+          row.monthCalls += 1;
+        }
       } else {
         row.reservedCents = Math.max(0, row.reservedCents - hold.amount);
         row.balanceCents = Math.max(0, row.balanceCents - hold.amount);
@@ -204,8 +221,8 @@ export class MemoryBillingStore implements BillingStore {
     const hold = row.holds.get(holdId);
     if (hold) {
       row.holds.delete(holdId);
-      if (hold.kind === 'call') row.reservedCalls = Math.max(0, row.reservedCalls - 1);
-      else row.reservedCents = Math.max(0, row.reservedCents - hold.amount);
+      if (hold.kind === 'call' && hold.monthKey === row.monthKey) row.reservedCalls = Math.max(0, row.reservedCalls - 1);
+      else if (hold.kind === 'cents') row.reservedCents = Math.max(0, row.reservedCents - hold.amount);
     }
     return view(accountId, row, includedCallsPerMonth);
   }

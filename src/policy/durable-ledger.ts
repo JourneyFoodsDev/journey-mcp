@@ -11,6 +11,7 @@ export interface AccountLedgerApi {
   add(entity: string, ids: string[]): Promise<void>;
   hitRate(limit: number, now: number): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
   consumeCall(limit: number): Promise<{ allowed: boolean; used: number }>;
+  refundCall(): Promise<void>;
   assertWindow(startedAt: number | undefined, windowMs: number, now: number): Promise<{ ok: boolean }>;
   billingSnapshot(monthKey: string, includedCallsPerMonth: number, mode: BillingMode, plan: string): Promise<BillingSnapshot>;
   billingReserve(req: ReserveRequest): Promise<ReserveResult>;
@@ -56,6 +57,10 @@ export class DurableLedgerStore implements UsageStore {
 
   consumeCall(accountId: string, limit: number) {
     return this.stub(accountId).consumeCall(limit);
+  }
+
+  refundCall(accountId: string) {
+    return this.stub(accountId).refundCall();
   }
 
   assertWindow(accountId: string, startedAt: number | undefined, windowMs: number, now: number) {

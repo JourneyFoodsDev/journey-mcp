@@ -18,6 +18,8 @@ export interface Enforcer {
   checkRate(account: Account): void | Promise<void>;
   /** Reject an expired trial or exhausted call budget before any data tool runs. */
   authorizeDataCall(account: Account): Promise<void>;
+  /** Restore one callLimit unit when billing blocked the tool before it ran. */
+  refundDataCall?(account: Account): Promise<void>;
   assertCapacity(account: Account, entity: Entity): Promise<void>;
   admit<T>(account: Account, entity: Entity, items: T[], idOf: (t: T) => string): Promise<AdmitResult<T>>;
   capErrorFor(account: Account, detail: string): Error | Promise<Error>;
@@ -47,6 +49,12 @@ export class PolicyEnforcer implements Enforcer {
     await this.assertTrial(account);
     await this.consumeQuota(account);
     this.charged.add(account);
+  }
+
+  async refundDataCall(account: Account): Promise<void> {
+    if (!this.charged.has(account) || account.callLimit == null || !this.store.refundCall) return;
+    await this.store.refundCall(account.id);
+    this.charged.delete(account);
   }
 
   private async assertTrial(account: Account): Promise<void> {

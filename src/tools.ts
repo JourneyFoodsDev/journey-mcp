@@ -49,6 +49,9 @@ export interface ToolContext {
   publicReadOnly?: boolean;
   /** Weighted prepaid and monthly call metering. Hosted requests always attach this. */
   billing?: BillingMeter;
+  /** When true, settle after the gateway accepts the response instead of inside the tool wrapper. */
+  billingDeferSettle?: boolean;
+  billingPending?: BillingHold[];
 }
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
@@ -82,6 +85,7 @@ function tallying(ctx: ToolContext) {
   const enforcer: Enforcer = {
     checkRate: (a) => ctx.enforcer.checkRate(a),
     authorizeDataCall: (a) => ctx.enforcer.authorizeDataCall(a),
+    refundDataCall: (a) => ctx.enforcer.refundDataCall?.(a) ?? Promise.resolve(),
     assertCapacity: (a, e) => ctx.enforcer.assertCapacity(a, e),
     capErrorFor: (a, d) => ctx.enforcer.capErrorFor(a, d),
     usage: (a) => ctx.enforcer.usage(a),
@@ -156,11 +160,19 @@ function run<A>(ctx: ToolContext, tool: string, fn: (args: A, ctx: ToolContext) 
     const started = Date.now();
     const t = tallying(ctx);
     let hold: BillingHold | undefined;
+    let settled = false;
     try {
       if (ctx.prepare) await ctx.prepare();
       assertToolScope(ctx.account, tool);
       await ctx.enforcer.checkRate(ctx.account);
-      if (ctx.billing) hold = await ctx.billing.reserve(ctx.account, tool, args as Record<string, unknown>);
+      if (ctx.billing) {
+        try {
+          hold = await ctx.billing.reserve(ctx.account, tool, args as Record<string, unknown>);
+        } catch (e) {
+          if (e instanceof EntitlementError) await ctx.enforcer.refundDataCall?.(ctx.account);
+          throw e;
+        }
+      }
       const result = await fn(args, t.call);
       ctx.log.info('tool call', { tool, account: ctx.account.id, tier: ctx.account.tier ?? 'default', auth: ctx.account.authMethod, ms: Date.now() - started, outcome: result.isError ? 'error' : 'ok' });
       let code: string | undefined;
@@ -172,12 +184,23 @@ function run<A>(ctx: ToolContext, tool: string, fn: (args: A, ctx: ToolContext) 
         }
         if (ctx.billing) await ctx.billing.release(ctx.account, hold);
       } else if (ctx.billing && hold) {
-        await ctx.billing.settle(ctx.account, hold);
+        if (ctx.billingDeferSettle && ctx.billingPending) {
+          ctx.billingPending.push(hold);
+          settled = true;
+        } else {
+          try {
+            await ctx.billing.settle(ctx.account, hold);
+            settled = true;
+          } catch (settleError) {
+            settled = true;
+            ctx.log.error('billing settle failed after a successful tool call', { tool, account: ctx.account.id, detail: (settleError as Error).message });
+          }
+        }
       }
       await emitUsage(ctx, tool, started, result.isError ? (code === 'not_connected' ? 'not_connected' : 'error') : 'ok', code, t);
       return result;
     } catch (e) {
-      if (ctx.billing) await ctx.billing.release(ctx.account, hold).catch(() => undefined);
+      if (!settled && ctx.billing) await ctx.billing.release(ctx.account, hold).catch(() => undefined);
       const level = e instanceof JourneyError && e.status < 500 ? 'warn' : 'error';
       ctx.log[level]('tool call failed', { tool, account: ctx.account.id, ms: Date.now() - started, error: e instanceof JourneyError ? e.code : 'internal_error', detail: (e as Error).message });
       await emitUsage(ctx, tool, started, outcomeOf(e), e instanceof JourneyError ? e.code : 'internal_error', t);

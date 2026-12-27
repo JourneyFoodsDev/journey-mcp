@@ -30,24 +30,30 @@ function bearerOrHeader(request: Request, header: string): string {
   return '';
 }
 
-/** Stripe-Signature: t=timestamp,v1=hex. Tolerance is 5 minutes. */
+/** Stripe-Signature: t=timestamp,v1=hex. Tolerance is 5 minutes. Accepts any matching v1 during secret rotation. */
 export function verifyStripeSignature(payload: string, header: string | null, secret: string, nowSec = Math.floor(Date.now() / 1000)): boolean {
   if (!header || !secret) return false;
-  const parts = Object.fromEntries(header.split(',').map((p) => {
-    const [k, ...rest] = p.trim().split('=');
-    return [k, rest.join('=')];
-  }));
-  const timestamp = parts.t;
-  const signature = parts.v1;
-  if (!timestamp || !signature) return false;
+  let timestamp = '';
+  const signatures: string[] = [];
+  for (const part of header.split(',')) {
+    const [k, ...rest] = part.trim().split('=');
+    const value = rest.join('=');
+    if (k === 't') timestamp = value;
+    if (k === 'v1' && value) signatures.push(value);
+  }
+  if (!timestamp || !signatures.length) return false;
   const ts = Number(timestamp);
   if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > 300) return false;
   const expected = createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex');
-  try {
-    return timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expected, 'hex'));
-  } catch {
-    return false;
-  }
+  const expectedBuf = Buffer.from(expected, 'hex');
+  return signatures.some((signature) => {
+    try {
+      const got = Buffer.from(signature, 'hex');
+      return got.length === expectedBuf.length && timingSafeEqual(got, expectedBuf);
+    } catch {
+      return false;
+    }
+  });
 }
 
 function asRecord(v: unknown): Record<string, unknown> | undefined {
@@ -63,6 +69,14 @@ function centsOf(v: unknown): number | undefined {
   return typeof n === 'number' && Number.isInteger(n) ? n : undefined;
 }
 
+function paymentIntentId(obj: Record<string, unknown>, type: string): string | undefined {
+  if (type === 'payment_intent.succeeded') return text(obj.id);
+  const direct = text(obj.payment_intent);
+  if (direct) return direct;
+  const nested = asRecord(obj.payment_intent);
+  return text(nested?.id);
+}
+
 export function stripeCreditFromEvent(event: unknown): { creditId: string; accountId: string; cents: number } | undefined {
   const root = asRecord(event);
   if (!root) return undefined;
@@ -70,7 +84,12 @@ export function stripeCreditFromEvent(event: unknown): { creditId: string; accou
   const data = asRecord(root.data);
   const obj = asRecord(data?.object);
   if (!type || !obj) return undefined;
-  if (type !== 'checkout.session.completed' && type !== 'payment_intent.succeeded' && type !== 'invoice.paid') return undefined;
+  const paidCheckout = type === 'checkout.session.completed' || type === 'checkout.session.async_payment_succeeded';
+  if (!paidCheckout && type !== 'payment_intent.succeeded' && type !== 'invoice.paid') return undefined;
+  if (type === 'checkout.session.completed') {
+    const paymentStatus = text(obj.payment_status);
+    if (paymentStatus !== 'paid') return undefined;
+  }
   const metadata = asRecord(obj.metadata) ?? {};
   const accountId = text(metadata.journey_account_id) ?? text(metadata.account_id) ?? text(obj.client_reference_id);
   const cents =
@@ -78,7 +97,8 @@ export function stripeCreditFromEvent(event: unknown): { creditId: string; accou
     centsOf(obj.amount_received) ??
     centsOf(obj.amount_paid) ??
     centsOf(metadata.amount_cents);
-  const creditId = text(root.id) ?? text(obj.id);
+  const intent = paymentIntentId(obj, type);
+  const creditId = intent ? `pi:${intent}` : text(obj.id) ? `${type}:${text(obj.id)}` : text(root.id);
   if (!accountId || !creditId || cents == null) return undefined;
   return { creditId, accountId, cents };
 }
@@ -150,6 +170,9 @@ export async function handleBillingRequest(
       }
       const credit = stripeCreditFromEvent(event);
       if (!credit) return json(200, { received: true, credited: false });
+      if (credit.cents < opts.pricing.minimumPrepaidCents) {
+        return json(200, { received: true, credited: false, reason: 'below_minimum' });
+      }
       const result = await opts.meter.credit(credit.accountId, credit.creditId, credit.cents);
       return json(200, { received: true, ...result, account: credit.accountId });
     }

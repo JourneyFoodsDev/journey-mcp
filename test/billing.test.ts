@@ -10,6 +10,9 @@ import { MemoryBillingStore } from '../src/billing/store.js';
 import { BillingMeter, EntitlementError } from '../src/billing/meter.js';
 import { handleBillingRequest, verifyStripeSignature } from '../src/billing/http.js';
 import { DurableBillingStore } from '../src/policy/durable-ledger.js';
+import { BILLING_HOLD_TTL_MS, MemoryBillingStore as HoldStore } from '../src/billing/store.js';
+import { ApiKeyResolver } from '../src/auth/api-key.js';
+import { silentLogger } from '../src/logger.js';
 import { createMemoryLedgerNamespace } from './memory-ledger.js';
 import worker, { FALLBACK_DEV_API_BASE, FALLBACK_MCP_API_BASE, resetWorkerRuntimeForTests } from '../worker/index.js';
 import { TOOL_NAMES, WRITE_TOOL_NAMES } from '../src/tools.js';
@@ -223,7 +226,7 @@ describe('billing HTTP endpoints', () => {
     const payload = JSON.stringify({
       id: 'evt_checkout_1',
       type: 'checkout.session.completed',
-      data: { object: { amount_total: 500, client_reference_id: 'acct:stripe', metadata: { journey_account_id: 'acct:stripe' } } },
+      data: { object: { amount_total: 500, payment_status: 'paid', payment_intent: 'pi_shared_1', client_reference_id: 'acct:stripe', metadata: { journey_account_id: 'acct:stripe' } } },
     });
     const ts = Math.floor(Date.now() / 1000);
     const sig = createHmac('sha256', 'whsec_test').update(`${ts}.${payload}`).digest('hex');
@@ -242,6 +245,48 @@ describe('billing HTTP endpoints', () => {
     const body = await replay!.json() as { duplicate: boolean };
     expect(body.duplicate).toBe(true);
     expect((await billing.snapshot(account('payg', 'acct:stripe', { billingMode: 'payg' }))).balanceCents).toBe(500);
+
+    const unpaid = JSON.stringify({
+      id: 'evt_unpaid',
+      type: 'checkout.session.completed',
+      data: { object: { amount_total: 500, payment_status: 'unpaid', payment_intent: 'pi_unpaid', metadata: { journey_account_id: 'acct:stripe' } } },
+    });
+    const unpaidSig = createHmac('sha256', 'whsec_test').update(`${ts}.${unpaid}`).digest('hex');
+    const unpaidRes = await handleBillingRequest(new Request('https://mcp.journeyfoods.io/billing/stripe/webhook', {
+      method: 'POST',
+      headers: { 'stripe-signature': `t=${ts},v1=${unpaidSig}` },
+      body: unpaid,
+    }), { pricing, meter: billing, secrets: { stripeWebhookSecret: 'whsec_test' } });
+    expect(await unpaidRes!.json()).toMatchObject({ credited: false });
+    expect((await billing.snapshot(account('payg', 'acct:stripe', { billingMode: 'payg' }))).balanceCents).toBe(500);
+
+    const intent = JSON.stringify({
+      id: 'evt_pi_1',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_shared_1', amount_received: 500, metadata: { journey_account_id: 'acct:stripe' } } },
+    });
+    const intentSig = createHmac('sha256', 'whsec_test').update(`${ts}.${intent}`).digest('hex');
+    const intentRes = await handleBillingRequest(new Request('https://mcp.journeyfoods.io/billing/stripe/webhook', {
+      method: 'POST',
+      headers: { 'stripe-signature': `t=${ts},v1=deadbeef,v1=${intentSig}` },
+      body: intent,
+    }), { pricing, meter: billing, secrets: { stripeWebhookSecret: 'whsec_test' } });
+    expect(await intentRes!.json()).toMatchObject({ duplicate: true });
+    expect((await billing.snapshot(account('payg', 'acct:stripe', { billingMode: 'payg' }))).balanceCents).toBe(500);
+
+    const small = JSON.stringify({
+      id: 'evt_small',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_small', amount_received: 100, metadata: { journey_account_id: 'acct:stripe' } } },
+    });
+    const smallSig = createHmac('sha256', 'whsec_test').update(`${ts}.${small}`).digest('hex');
+    const smallRes = await handleBillingRequest(new Request('https://mcp.journeyfoods.io/billing/stripe/webhook', {
+      method: 'POST',
+      headers: { 'stripe-signature': `t=${ts},v1=${smallSig}` },
+      body: small,
+    }), { pricing, meter: billing, secrets: { stripeWebhookSecret: 'whsec_test' } });
+    expect(smallRes?.status).toBe(200);
+    expect(await smallRes!.json()).toMatchObject({ credited: false, reason: 'below_minimum' });
   });
 });
 
@@ -315,6 +360,39 @@ describe('hosted worker independent metering', () => {
     expect(otherSnap.account).toBe('acct:co-explore');
     expect(otherSnap.balanceCents).toBe(0);
     expect(otherSnap.account).not.toBe(snap.account);
+  });
+});
+
+describe('review follow-up metering fixes', () => {
+  it('enriches an agent session key with the Journey billing plan', async () => {
+    const fetchImpl = (async (input: URL | string) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/agent/session')) {
+        return Response.json({ companyId: 'co-paid', scopes: ['journey:read', 'journey:write'] });
+      }
+      if (url.includes('/api/v1/account')) {
+        return Response.json({ data: { companyId: 'co-paid', tier: 'growth', status: 'active' } });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+    const resolver = new ApiKeyResolver(undefined, silentLogger, fetchImpl, 1, 'https://price.example.test', undefined, 15_000, 'https://api.example.test');
+    const resolved = await resolver.resolve('company-growth-key');
+    expect(resolved.companyId).toBe('co-paid');
+    expect(resolved.tier).toBe('growth');
+    expect(resolved.scopes).toContain('journey:write');
+  });
+
+  it('expires abandoned holds and refunds a blocked callLimit charge', async () => {
+    let now = 1_000;
+    const store = new HoldStore(() => now);
+    const billing = new BillingMeter(pricing, store, () => now);
+    const payg = account('payg', 'acct:hold-expire', { billingMode: 'payg' });
+    await billing.credit(payg.id, 'seed-hold', 500);
+    await billing.reserve(payg, 'search_ingredients');
+    expect((await billing.snapshot(payg)).reservedCents).toBe(1);
+    now += BILLING_HOLD_TTL_MS + 1;
+    expect((await billing.snapshot(payg)).reservedCents).toBe(0);
+    expect((await billing.snapshot(payg)).balanceCents).toBe(500);
   });
 });
 

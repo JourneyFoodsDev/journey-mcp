@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { AdmissionCommit } from '../src/policy/usage-store.js';
-import type { AutoReplenishSettings, BillingSnapshot, CreditRequest, CreditResult, ReserveRequest, ReserveResult } from '../src/billing/store.js';
+import { BILLING_HOLD_TTL_MS, type AutoReplenishSettings, type BillingSnapshot, type CreditRequest, type CreditResult, type ReserveRequest, type ReserveResult } from '../src/billing/store.js';
 import type { BillingMode } from '../src/billing/pricing.js';
 
 interface SqlExec {
@@ -109,6 +109,10 @@ export class AccountLedger extends DurableObject {
     return { allowed: true, used: used + 1 };
   }
 
+  async refundCall(): Promise<void> {
+    this.sql().exec('UPDATE calls SET n = MAX(0, n - 1) WHERE id = 1');
+  }
+
   async billingSnapshot(monthKey: string, includedCallsPerMonth: number, mode: BillingMode, plan: string): Promise<BillingSnapshot> {
     const row = this.billingRow(monthKey, mode, plan);
     return this.billingView(row, includedCallsPerMonth);
@@ -125,23 +129,25 @@ export class AccountLedger extends DurableObject {
     const callsLeft = Number.isFinite(included) ? included - row.monthCalls - row.reservedCalls : Number.POSITIVE_INFINITY;
     if ((req.mode === 'explore' || req.mode === 'subscription') && callsLeft > 0) {
       this.sql().exec('UPDATE billing SET reserved_calls = reserved_calls + 1 WHERE id = 1');
-      this.sql().exec('INSERT INTO billing_holds (hold_id, kind, amount, tool, created_at) VALUES (?, ?, ?, ?, ?)', req.holdId, 'call', 1, req.tool, req.now);
+      this.sql().exec('INSERT INTO billing_holds (hold_id, kind, amount, tool, created_at, month_key) VALUES (?, ?, ?, ?, ?, ?)', req.holdId, 'call', 1, req.tool, req.now, req.monthKey);
       return { allowed: true, holdId: req.holdId, kind: 'call', snapshot: this.billingView(this.billingRow(req.monthKey, req.mode, req.plan), included) };
     }
     if (row.balanceCents - row.reservedCents >= req.costCents) {
       this.sql().exec('UPDATE billing SET reserved_cents = reserved_cents + ? WHERE id = 1', req.costCents);
-      this.sql().exec('INSERT INTO billing_holds (hold_id, kind, amount, tool, created_at) VALUES (?, ?, ?, ?, ?)', req.holdId, 'cents', req.costCents, req.tool, req.now);
+      this.sql().exec('INSERT INTO billing_holds (hold_id, kind, amount, tool, created_at, month_key) VALUES (?, ?, ?, ?, ?, ?)', req.holdId, 'cents', req.costCents, req.tool, req.now, req.monthKey);
       return { allowed: true, holdId: req.holdId, kind: 'cents', snapshot: this.billingView(this.billingRow(req.monthKey, req.mode, req.plan), included) };
     }
     return { allowed: false, snapshot: this.billingView(row, included) };
   }
 
   async billingSettle(holdId: string, monthKey: string, includedCallsPerMonth: number, mode: BillingMode, plan: string): Promise<BillingSnapshot> {
-    const hold = this.rows('SELECT kind, amount FROM billing_holds WHERE hold_id = ?', holdId)[0];
+    const hold = this.rows('SELECT kind, amount, month_key FROM billing_holds WHERE hold_id = ?', holdId)[0];
     if (hold) {
       this.sql().exec('DELETE FROM billing_holds WHERE hold_id = ?', holdId);
       if (String(hold.kind) === 'call') {
-        this.sql().exec('UPDATE billing SET reserved_calls = MAX(0, reserved_calls - 1), month_calls = month_calls + 1 WHERE id = 1');
+        if (!hold.month_key || String(hold.month_key) === monthKey) {
+          this.sql().exec('UPDATE billing SET reserved_calls = MAX(0, reserved_calls - 1), month_calls = month_calls + 1 WHERE id = 1');
+        }
       } else {
         const amount = Number(hold.amount ?? 0);
         this.sql().exec('UPDATE billing SET reserved_cents = MAX(0, reserved_cents - ?), balance_cents = MAX(0, balance_cents - ?) WHERE id = 1', amount, amount);
@@ -155,11 +161,11 @@ export class AccountLedger extends DurableObject {
   }
 
   async billingRelease(holdId: string, monthKey: string, includedCallsPerMonth: number, mode: BillingMode, plan: string): Promise<BillingSnapshot> {
-    const hold = this.rows('SELECT kind, amount FROM billing_holds WHERE hold_id = ?', holdId)[0];
+    const hold = this.rows('SELECT kind, amount, month_key FROM billing_holds WHERE hold_id = ?', holdId)[0];
     if (hold) {
       this.sql().exec('DELETE FROM billing_holds WHERE hold_id = ?', holdId);
-      if (String(hold.kind) === 'call') this.sql().exec('UPDATE billing SET reserved_calls = MAX(0, reserved_calls - 1) WHERE id = 1');
-      else this.sql().exec('UPDATE billing SET reserved_cents = MAX(0, reserved_cents - ?) WHERE id = 1', Number(hold.amount ?? 0));
+      if (String(hold.kind) === 'call' && (!hold.month_key || String(hold.month_key) === monthKey)) this.sql().exec('UPDATE billing SET reserved_calls = MAX(0, reserved_calls - 1) WHERE id = 1');
+      else if (String(hold.kind) !== 'call') this.sql().exec('UPDATE billing SET reserved_cents = MAX(0, reserved_cents - ?) WHERE id = 1', Number(hold.amount ?? 0));
     }
     return this.billingView(this.billingRow(monthKey, mode, plan), includedCallsPerMonth);
   }
@@ -225,6 +231,18 @@ export class AccountLedger extends DurableObject {
     return String(this.rows('SELECT plan FROM billing WHERE id = 1')[0]?.plan ?? 'explore');
   }
 
+  private expireHolds(now: number, monthKey: string) {
+    for (const hold of this.rows('SELECT hold_id, kind, amount, created_at, month_key FROM billing_holds')) {
+      if (now - Number(hold.created_at ?? 0) < BILLING_HOLD_TTL_MS) continue;
+      this.sql().exec('DELETE FROM billing_holds WHERE hold_id = ?', String(hold.hold_id));
+      if (String(hold.kind) === 'call' && (!hold.month_key || String(hold.month_key) === monthKey)) {
+        this.sql().exec('UPDATE billing SET reserved_calls = MAX(0, reserved_calls - 1) WHERE id = 1');
+      } else if (String(hold.kind) !== 'call') {
+        this.sql().exec('UPDATE billing SET reserved_cents = MAX(0, reserved_cents - ?) WHERE id = 1', Number(hold.amount ?? 0));
+      }
+    }
+  }
+
   private billingRow(monthKey: string, mode: BillingMode, plan: string) {
     const existing = this.rows('SELECT mode, plan, balance_cents, reserved_cents, month_key, month_calls, reserved_calls, auto_replenish, replenish_threshold_cents, replenish_amount_cents, replenish_needed FROM billing WHERE id = 1')[0];
     if (!existing) {
@@ -235,8 +253,10 @@ export class AccountLedger extends DurableObject {
         monthKey,
       );
     } else {
+      this.expireHolds(Date.now(), String(existing.month_key ?? monthKey));
       if (String(existing.month_key) !== monthKey) {
-        this.sql().exec('UPDATE billing SET mode = ?, plan = ?, month_key = ?, month_calls = 0, reserved_calls = 0 WHERE id = 1', mode, plan, monthKey);
+        const openCalls = this.rows('SELECT hold_id FROM billing_holds WHERE kind = ?', 'call').length;
+        this.sql().exec('UPDATE billing SET mode = ?, plan = ?, month_key = ?, month_calls = 0, reserved_calls = ? WHERE id = 1', mode, plan, monthKey, openCalls);
       } else if (String(existing.mode) !== mode || String(existing.plan) !== plan) {
         this.sql().exec('UPDATE billing SET mode = ?, plan = ? WHERE id = 1', mode, plan);
       }
@@ -286,7 +306,12 @@ export class AccountLedger extends DurableObject {
       sql.exec('CREATE TABLE IF NOT EXISTS trial (id INTEGER PRIMARY KEY, started INTEGER NOT NULL)');
       sql.exec('CREATE TABLE IF NOT EXISTS billing (id INTEGER PRIMARY KEY, mode TEXT NOT NULL, plan TEXT NOT NULL, balance_cents INTEGER NOT NULL, reserved_cents INTEGER NOT NULL, month_key TEXT NOT NULL, month_calls INTEGER NOT NULL, reserved_calls INTEGER NOT NULL, auto_replenish INTEGER NOT NULL, replenish_threshold_cents INTEGER NOT NULL, replenish_amount_cents INTEGER NOT NULL, replenish_needed INTEGER NOT NULL)');
       sql.exec('CREATE TABLE IF NOT EXISTS billing_credits (credit_id TEXT PRIMARY KEY, cents INTEGER NOT NULL, created_at INTEGER NOT NULL)');
-      sql.exec('CREATE TABLE IF NOT EXISTS billing_holds (hold_id TEXT PRIMARY KEY, kind TEXT NOT NULL, amount INTEGER NOT NULL, tool TEXT NOT NULL, created_at INTEGER NOT NULL)');
+      sql.exec('CREATE TABLE IF NOT EXISTS billing_holds (hold_id TEXT PRIMARY KEY, kind TEXT NOT NULL, amount INTEGER NOT NULL, tool TEXT NOT NULL, created_at INTEGER NOT NULL, month_key TEXT)');
+      try {
+        sql.exec('ALTER TABLE billing_holds ADD COLUMN month_key TEXT');
+      } catch {
+        /* column already exists on a ledger created by this version */
+      }
       this.ready = true;
     }
     return sql;

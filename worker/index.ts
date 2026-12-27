@@ -319,7 +319,7 @@ async function handleMcp(
   data: JourneyData,
   enforcer: PolicyEnforcer,
   rt: Awaited<ReturnType<typeof runtime>>,
-  opts?: { publicReadOnly?: boolean; billing?: BillingMeter },
+  opts?: { publicReadOnly?: boolean; billing?: BillingMeter; billingDeferSettle?: boolean; billingPending?: import('../src/billing/meter.js').BillingHold[] },
 ): Promise<Response> {
   const server = createMcpServer({
     account,
@@ -330,6 +330,8 @@ async function handleMcp(
     transport: 'worker',
     publicReadOnly: opts?.publicReadOnly,
     billing: opts?.billing,
+    billingDeferSettle: opts?.billingDeferSettle,
+    billingPending: opts?.billingPending,
     client: () => ({ userAgent: request.headers.get('user-agent') ?? undefined }),
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -419,11 +421,17 @@ async function handleHostedMcp(request: Request, env: WorkerEnv): Promise<Respon
 function oauthProvider(env: WorkerEnv) {
   return createOAuthProvider(env, {
     serveMcp: async (request, apiEnv, apiKey) => {
-      const raw = await request.text();
+      const billingPath = request.headers.get('x-journey-internal-billing');
+      const raw = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.text();
       const headers = new Headers(request.headers);
       headers.set('x-api-key', apiKey);
       headers.delete('authorization');
-      return handleHostedMcp(new Request(request.url, { method: request.method, headers, body: raw }), apiEnv);
+      headers.delete('x-journey-internal-billing');
+      if (billingPath === '/billing/account' || billingPath === '/billing/auto-replenish') {
+        const origin = new URL(request.url).origin;
+        return route(new Request(`${origin}${billingPath}`, { method: request.method, headers, body: raw }), apiEnv, fallbackCtx());
+      }
+      return handleHostedMcp(new Request(request.url, { method: request.method, headers, body: raw ?? '' }), apiEnv);
     },
     resolveKey: async (e, key) => (await runtime(e)).keys.resolve(key),
   });
@@ -446,6 +454,13 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
     return Response.json({ ok: true });
   }
   if (url.pathname === '/billing/pricing' || url.pathname.startsWith('/billing/')) {
+    const billingBearer = bearerToken(request);
+    if (billingBearer && isOAuthProviderToken(billingBearer) && env.OAUTH_KV && (url.pathname === '/billing/account' || url.pathname === '/billing/auto-replenish')) {
+      const headers = new Headers(request.headers);
+      headers.set('x-journey-internal-billing', url.pathname);
+      const raw = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.text();
+      return oauthProvider(env).fetch(new Request(`${url.origin}/mcp`, { method: request.method, headers, body: raw }), env as never, ctx);
+    }
     const rt = await runtime(env);
     let account: Account | undefined;
     if (url.pathname === '/billing/account' || url.pathname === '/billing/auto-replenish') {
@@ -515,18 +530,21 @@ async function route(request: Request, env: WorkerEnv, ctx: ExecutionContext): P
     return oauthProvider(env).fetch(request, env as never, ctx);
   }
   // Every POST /mcp JSON-RPC method, including initialize and tools/list, requires credentials.
-  if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });
   const bearer = bearerToken(request);
   // OAuth grants unwrap to the pasted key, then follow the same verified x-api-key path.
-  if (bearer && isOAuthProviderToken(bearer) && env.OAUTH_KV) {
+  if (bearer && isOAuthProviderToken(bearer) && env.OAUTH_KV && (url.pathname === '/mcp' || url.pathname === '/billing/account' || url.pathname === '/billing/auto-replenish')) {
     return oauthProvider(env).fetch(request, env as never, ctx);
   }
+  if (url.pathname !== '/mcp') return Response.json({ error: 'not_found' }, { status: 404 });
   return handleHostedMcp(request, env);
 }
 
 export default {
   async fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
-    return withCors(await route(request, env, fallbackCtx(ctx)), request);
+    const headers = new Headers(request.headers);
+    headers.delete('x-journey-internal-billing');
+    const cleaned = new Request(request.url, { method: request.method, headers, body: request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.text() });
+    return withCors(await route(cleaned, env, fallbackCtx(ctx)), request);
   },
 };
 
@@ -553,24 +571,38 @@ async function handleMcprush(request: Request, env: WorkerEnv): Promise<Response
     return jsonRpcError(200, -32601, `Tool ${blocked.name} is not available on the mcprush gateway. No change was made.`, blocked.id);
   }
   const replay = stripBuyerCredentials(request, parsed.raw);
+  const pending: import('../src/billing/meter.js').BillingHold[] = [];
+  let billing: BillingMeter | undefined;
+  let account: Account | undefined;
   try {
     return await withMcprushTimeout(async (signal) => {
       const rt = await runtime(env);
       throwIfAborted(signal);
       const included = Number(typeof env.MCPRUSH_INCLUDED_CALLS === 'string' ? env.MCPRUSH_INCLUDED_CALLS : '');
-      const account = mcprushAccount(journeyKey, typeof env.MCPRUSH_BILLING_PLAN === 'string' ? env.MCPRUSH_BILLING_PLAN : 'developer', Number.isFinite(included) && included > 0 ? included : undefined);
+      account = mcprushAccount(journeyKey, typeof env.MCPRUSH_BILLING_PLAN === 'string' ? env.MCPRUSH_BILLING_PLAN : 'developer', Number.isFinite(included) && included > 0 ? included : undefined);
       const enforcer = ledgerEnforcer(env, rt.policy);
-      const billing = ledgerBilling(env, rt.cfg.pricingFile);
+      billing = ledgerBilling(env, rt.cfg.pricingFile);
       if (!enforcer || !billing) {
         return mcprushUnavailable('Usage limits are temporarily unavailable. No data was returned.');
       }
       // Request-scoped client so a timeout abort cannot cancel /mcp traffic on the shared runtime.
       const data = new RestJourneyData(rt.cfg, rt.log, abortableFetch(signal));
-      const response = await handleMcp(replay, account, data, enforcer, rt, { publicReadOnly: true, billing });
+      const response = await handleMcp(replay, account, data, enforcer, rt, { publicReadOnly: true, billing, billingDeferSettle: true, billingPending: pending });
       throwIfAborted(signal);
-      return capMcprushResponse(response, id);
+      const capped = await capMcprushResponse(response, id);
+      if (capped.status >= 400) {
+        for (const hold of pending) await billing.release(account, hold);
+        pending.length = 0;
+        return capped;
+      }
+      for (const hold of pending) await billing.settle(account, hold);
+      pending.length = 0;
+      return capped;
     });
   } catch (e) {
+    if (billing && account) {
+      for (const hold of pending) await billing.release(account, hold).catch(() => undefined);
+    }
     if (isTimeoutError(e)) {
       return jsonRpcError(504, -32000, 'The mcprush gateway timed out after 42 seconds. No data was returned.', id);
     }
