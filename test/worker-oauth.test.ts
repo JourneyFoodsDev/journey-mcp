@@ -91,6 +91,10 @@ async function authorize(env: object, apiKey: string) {
   expect(html).not.toContain('#395efa');
   expect(html).not.toContain('Journey AI');
   expect(html).not.toMatch(/[—–]/);
+  const csp = page.headers.get('content-security-policy') ?? '';
+  expect(csp).toContain("form-action 'self'");
+  expect(csp).toContain('https://claude.ai');
+  expect(csp).toContain("frame-ancestors 'none'");
   const handle = /name="handle" value="([^"]+)"/.exec(html)![1];
   const cookie = cookiesFrom(page);
   const form = new URLSearchParams({ handle, api_key: apiKey, decision: 'approve', client_name: 'Claude', redirect_host: 'claude.ai' });

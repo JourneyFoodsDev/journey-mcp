@@ -1,7 +1,7 @@
 import { AuthorizationError, CimdFetchError, OAuthProvider, type OAuthHelpers, type OAuthProviderOptions } from '@cloudflare/workers-oauth-provider';
 import { fingerprint, type Account } from '../src/auth/account.js';
 import { AuthError } from '../src/errors.js';
-import { messagePage, PAGE_SECURITY_HEADERS, signInPage } from './pages.js';
+import { messagePage, pageSecurityHeaders, signInPage } from './pages.js';
 
 /**
  * Remote MCP OAuth for claude.ai custom connectors and other MCP clients that speak the MCP
@@ -75,11 +75,15 @@ export function isOAuthProviderToken(token: string): boolean {
   return parts.length === 3 && parts.every((part) => part.length > 0);
 }
 
-function html(body: string, status = 200, extra?: Headers): Response {
-  const headers = new Headers(PAGE_SECURITY_HEADERS);
+function html(body: string, status = 200, extra?: Headers, redirectUri?: string): Response {
+  const headers = new Headers(pageSecurityHeaders(redirectUri));
   if (extra) {
     extra.forEach((value, key) => {
-      if (key.toLowerCase() !== 'set-cookie') headers.set(key, value);
+      const lower = key.toLowerCase();
+      // beginConsent sets a CSP that only names frame-ancestors. Keep the consent page policy,
+      // including form-action, so Chrome can follow the client callback redirect after POST.
+      if (lower === 'set-cookie' || lower === 'content-security-policy') return;
+      headers.set(key, value);
     });
     for (const cookie of extra.getSetCookie()) headers.append('set-cookie', cookie);
   }
@@ -100,7 +104,7 @@ async function handleAuthorize(request: Request, env: { OAUTH_PROVIDER?: OAuthHe
     const authRequest = await oauth.parseAuthRequest(request);
     const details = await oauth.describeConsent(authRequest);
     const consent = await oauth.beginConsent(authRequest);
-    return html(signInPage({ clientName: details.clientName, redirectHost: details.redirectHost, handle: consent.handle }), 200, consent.headers);
+    return html(signInPage({ clientName: details.clientName, redirectHost: details.redirectHost, handle: consent.handle }), 200, consent.headers, details.redirectUri);
   }
   if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
 

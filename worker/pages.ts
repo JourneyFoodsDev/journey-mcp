@@ -4,15 +4,30 @@ export const LOGO_URL = 'https://www.journeyfoods.io/images/journey-logo.png';
 export const GET_KEY_URL = 'https://price.journeyfoods.io';
 export const JOURNEY_BLUEBERRY = '#0038EE';
 
-export const PAGE_SECURITY_HEADERS: Record<string, string> = {
-  'content-type': 'text/html; charset=utf-8',
-  'cache-control': 'no-store',
-  'x-frame-options': 'DENY',
-  'referrer-policy': 'no-referrer',
-  'x-content-type-options': 'nosniff',
-  'content-security-policy':
-    "default-src 'none'; img-src https://www.journeyfoods.io; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-};
+/** Loopback http callbacks used by desktop MCP clients. https callbacks are covered by the https: source. */
+const LOOPBACK_FORM_ACTION = 'http://localhost:* http://127.0.0.1:* http://[::1]:*';
+
+export function pageSecurityHeaders(redirectUri?: string): Record<string, string> {
+  const formAction = ["'self'", 'https:', LOOPBACK_FORM_ACTION];
+  if (redirectUri) {
+    try {
+      formAction.push(new URL(redirectUri).origin);
+    } catch {
+      /* ignore a malformed redirect; DCR already rejected it */
+    }
+  }
+  return {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy':
+      `default-src 'none'; img-src https://www.journeyfoods.io; style-src 'unsafe-inline'; form-action ${formAction.join(' ')}; frame-ancestors 'none'; base-uri 'none'`,
+  };
+}
+
+export const PAGE_SECURITY_HEADERS: Record<string, string> = pageSecurityHeaders();
 
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
