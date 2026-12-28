@@ -14,3 +14,16 @@ MCPRUSH_JOURNEY_API_KEY=
 # Optional OpenAI Apps domain verification. When set, GET /.well-known/openai-apps-challenge
 # returns this exact trimmed token as text/plain. Leave empty to keep that route at 404.
 OPENAI_APPS_CHALLENGE_TOKEN=
+
+# Shared secret for POST /billing/top-up from the developer portal. Timing-safe compare.
+# Leave empty to keep portal credits unauthorized.
+BILLING_CREDIT_SECRET=
+
+# Stripe webhook signing secret for POST /billing/stripe/webhook.
+# Events: checkout.session.completed, payment_intent.succeeded, invoice.paid.
+# Metadata journey_account_id or client_reference_id must be the Journey account id (acct:...).
+STRIPE_WEBHOOK_SECRET=
+
+# Optional mcprush monthly plan and included-call override. Defaults: developer, 50 calls.
+# MCPRUSH_BILLING_PLAN=developer
+# MCPRUSH_INCLUDED_CALLS=50

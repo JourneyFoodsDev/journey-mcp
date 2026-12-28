@@ -1,0 +1,120 @@
+{
+  "currency": "USD",
+  "unit": "cents",
+  "minimumPrepaidCents": 500,
+  "exploreIncludedCallsPerMonth": 50,
+  "tiers": {
+    "free": {
+      "cents": 0,
+      "label": "Discovery and metadata",
+      "callsPerFiveDollars": null
+    },
+    "ingredient": {
+      "cents": 1,
+      "label": "Ingredient lookup",
+      "callsPerFiveDollars": 500
+    },
+    "nutrition": {
+      "cents": 2,
+      "label": "Nutrition and sustainability",
+      "callsPerFiveDollars": 250
+    },
+    "supplier": {
+      "cents": 5,
+      "label": "Supplier intelligence",
+      "callsPerFiveDollars": 100
+    },
+    "commodity": {
+      "cents": 10,
+      "label": "Commodity pricing and forecasts",
+      "callsPerFiveDollars": 50
+    },
+    "formulation": {
+      "cents": 25,
+      "label": "Advanced formulation analysis",
+      "callsPerFiveDollars": 20
+    }
+  },
+  "tools": {
+    "list_actions": "free",
+    "list_price_series": "free",
+    "search_ingredients": "ingredient",
+    "get_ingredient": "ingredient",
+    "verify_lab_result": "nutrition",
+    "search_suppliers": "supplier",
+    "get_supplier": "supplier",
+    "compare_suppliers": "supplier",
+    "request_quotes": "supplier",
+    "get_ingredient_price": "commodity",
+    "create_watch": "commodity",
+    "search_products": "formulation",
+    "get_product": "formulation",
+    "add_to_product": "formulation",
+    "draft_spec": "formulation",
+    "execute_action": "ingredient"
+  },
+  "actions": {
+    "ingredient.search": "ingredient",
+    "ingredient.detail": "ingredient",
+    "ingredient.list": "ingredient",
+    "supplier.list": "supplier",
+    "supplier.ingredients": "supplier",
+    "formulation.list": "formulation",
+    "formulation.detail": "formulation",
+    "nutrition.forProduct": "nutrition",
+    "sustainability.forProduct": "nutrition",
+    "guava.recentScans": "nutrition",
+    "guava.stats": "nutrition",
+    "guava.topIngredients": "nutrition"
+  },
+  "plans": {
+    "explore": {
+      "mode": "explore",
+      "monthlyPriceCents": 0,
+      "includedCallsPerMonth": 50,
+      "label": "Explore"
+    },
+    "developer": {
+      "mode": "subscription",
+      "monthlyPriceCents": 500,
+      "includedCallsPerMonth": 50,
+      "label": "Developer"
+    },
+    "supplier": {
+      "mode": "subscription",
+      "monthlyPriceCents": 6900,
+      "includedCallsPerMonth": 500,
+      "label": "Supplier"
+    },
+    "fresh": {
+      "mode": "subscription",
+      "monthlyPriceCents": 22900,
+      "includedCallsPerMonth": 2500,
+      "label": "Fresh"
+    },
+    "growth": {
+      "mode": "subscription",
+      "monthlyPriceCents": 57500,
+      "includedCallsPerMonth": 10000,
+      "label": "Growth"
+    },
+    "group": {
+      "mode": "subscription",
+      "monthlyPriceCents": 99900,
+      "includedCallsPerMonth": 25000,
+      "label": "Group"
+    },
+    "enterprise": {
+      "mode": "subscription",
+      "monthlyPriceCents": null,
+      "includedCallsPerMonth": null,
+      "label": "Enterprise"
+    },
+    "payg": {
+      "mode": "payg",
+      "monthlyPriceCents": 0,
+      "includedCallsPerMonth": 0,
+      "label": "Prepaid pay per call"
+    }
+  }
+}

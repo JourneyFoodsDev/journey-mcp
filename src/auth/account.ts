@@ -31,6 +31,12 @@ export interface Account {
   trialWindowMs?: number;
   /** Epoch ms after which this key must be rejected. */
   accessUntil?: number;
+  /** Billing mode override. explore, payg, or subscription. */
+  billingMode?: 'explore' | 'payg' | 'subscription';
+  /** Billing plan override, such as developer or supplier. */
+  billingPlan?: string;
+  /** Custom monthly included calls. Enterprise and MCPRush can set this. */
+  includedCalls?: number;
 }
 
 /** Free-trial keys: 100 data calls or 14 days, whichever Journey's payload does not already tighten. */

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Hybrid prepaid pay-per-call metering and monthly call entitlements on the Journey backend. Weighted tool prices live in `pricing.json`. Explore includes 50 calls per month. Prepaid pay per call needs a $5.00 minimum top-up and deducts only after a successful tool call. Failed calls are not charged. Monthly plans hard-cap included calls with no silent overage. Hosted OAuth, API key, and mcprush traffic are metered per company or account on AccountLedger. `GET /billing/pricing`, `GET /billing/account`, `POST /billing/top-up`, `POST /billing/auto-replenish`, and `POST /billing/stripe/webhook` are ready for the developer portal and Stripe.
 - Remote OAuth 2.0 for hosted MCP clients: `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` with `authorization_servers` pointing at the issuer, Dynamic Client Registration at `/register`, `/authorize`, and `/token`. Unauthenticated `POST /mcp` still returns HTTP 401, now with `WWW-Authenticate` `resource_metadata`. A valid OAuth Bearer token maps to the pasted Journey API key and then follows the same verified `/mcp` path. `/oauth/sign-in` session tokens still work.
 - `GET /.well-known/openai-apps-challenge` returns the optional `OPENAI_APPS_CHALLENGE_TOKEN` as `text/plain` when set, and 404 when unset.
 - `POST /mcp` requires a verified Journey API key or OAuth Bearer token for every JSON-RPC method, including `initialize` and `tools/list`. Missing, empty, or invalid credentials return HTTP 401. `/mcprush/mcp` still authenticates with `x-mcprush-token`.

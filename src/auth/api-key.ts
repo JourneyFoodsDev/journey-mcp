@@ -43,13 +43,36 @@ export class ApiKeyResolver {
     if (hit && hit.until > Date.now()) return hit.account;
     const session = await this.lookupAgentSession(trimmed, fp);
     if (session) {
-      const account: Account = {
+      let account: Account = {
         id: `acct:${session.companyId}`,
         companyId: session.companyId,
+        tier: session.tier ?? null,
+        status: session.status ?? null,
         authMethod,
         scopes: session.scopes,
         upstreamApiKey: trimmed,
+        billingMode: session.billingMode,
+        billingPlan: session.billingPlan,
+        includedCalls: session.includedCalls,
       };
+      try {
+        const price = await this.lookupPrice(trimmed, fp);
+        if (price) {
+          const enriched = this.finish(this.fromIdentity(price.identity, trimmed, authMethod), price.quota);
+          account = {
+            ...enriched,
+            id: `acct:${session.companyId}`,
+            companyId: session.companyId,
+            scopes: session.scopes,
+            billingMode: session.billingMode ?? enriched.billingMode,
+            billingPlan: session.billingPlan ?? enriched.billingPlan,
+            includedCalls: session.includedCalls ?? enriched.includedCalls,
+          };
+        }
+      } catch (e) {
+        if (e instanceof AuthError && e.status < 500) throw e;
+        this.log.warn('agent session plan lookup failed', { key_fp: fp, error: (e as Error).message });
+      }
       this.cache.set(fp, { account, until: Date.now() + this.ttlMs });
       return account;
     }
@@ -85,7 +108,7 @@ export class ApiKeyResolver {
   }
 
   /** GET {agent}/api/v1/agent/session. A miss leaves the price-feed identity unchanged. The key is not logged. */
-  private async lookupAgentSession(key: string, fp: string): Promise<{ companyId: string; scopes: string[] } | undefined> {
+  private async lookupAgentSession(key: string, fp: string): Promise<{ companyId: string; scopes: string[]; tier?: string | null; status?: string | null; billingMode?: Account['billingMode']; billingPlan?: string; includedCalls?: number } | undefined> {
     if (!this.agentApiBaseUrl) return undefined;
     const url = `${this.agentApiBaseUrl.replace(/\/+$/, '')}/api/v1/agent/session`;
     try {
@@ -94,11 +117,13 @@ export class ApiKeyResolver {
         signal: AbortSignal.timeout(this.timeoutMs),
       });
       if (!res.ok) return undefined;
-      const body = (await res.json()) as { companyId?: unknown; scopes?: unknown };
+      const body = (await res.json()) as Record<string, unknown>;
       const companyId = typeof body.companyId === 'string' ? body.companyId.trim() : '';
       const scopes = knownScopes(Array.isArray(body.scopes) ? body.scopes.map((scope) => String(scope)) : []);
       if (!companyId || scopes.length === 0) return undefined;
-      return { companyId, scopes };
+      const identity = parsePriceAccount(body);
+      const billingMode = identity.billingMode === 'payg' || identity.billingMode === 'explore' || identity.billingMode === 'subscription' ? identity.billingMode : undefined;
+      return { companyId, scopes, tier: identity.tier, status: identity.status, billingMode, billingPlan: identity.billingPlan, includedCalls: identity.includedCalls };
     } catch (e) {
       this.log.warn('agent session lookup failed', { key_fp: fp, error: (e as Error).message });
       return undefined;
@@ -172,6 +197,9 @@ export class ApiKeyResolver {
       authMethod,
       scopes: ['journey:read'],
       upstreamApiKey: key,
+      billingMode: identity.billingMode === 'payg' || identity.billingMode === 'explore' || identity.billingMode === 'subscription' ? identity.billingMode : undefined,
+      billingPlan: identity.billingPlan,
+      includedCalls: identity.includedCalls,
     };
   }
 
@@ -203,6 +231,9 @@ export class ApiKeyResolver {
         scopes: ['journey:read'],
         upstreamApiKey: key,
         contractLimits: body.limits,
+        billingMode: parsed.billingMode === 'payg' || parsed.billingMode === 'explore' || parsed.billingMode === 'subscription' ? parsed.billingMode : undefined,
+        billingPlan: parsed.billingPlan,
+        includedCalls: parsed.includedCalls,
       },
     };
   }

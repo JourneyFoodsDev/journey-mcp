@@ -33,6 +33,8 @@ export interface UsageStore {
   hitRate?(accountId: string, limit: number, now: number): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
   /** Count one data call against callLimit. Does not increment when the account is already at the limit. */
   consumeCall?(accountId: string, limit: number): Promise<{ allowed: boolean; used: number }>;
+  /** Undo one consumeCall when a reserved tool never ran because entitlement was exhausted. */
+  refundCall?(accountId: string): Promise<void>;
   /** Free-trial clock. Anchors on startedAt, or on the first call when Journey did not send one. */
   assertWindow?(accountId: string, startedAt: number | undefined, windowMs: number, now: number): Promise<{ ok: boolean }>;
 }
@@ -66,6 +68,9 @@ export class MemoryUsageStore implements UsageStore {
     if (used >= limit) return { allowed: false, used };
     this.calls.set(accountId, used + 1);
     return { allowed: true, used: used + 1 };
+  }
+  async refundCall(accountId: string) {
+    this.calls.set(accountId, Math.max(0, (this.calls.get(accountId) ?? 0) - 1));
   }
   async assertWindow(accountId: string, startedAt: number | undefined, windowMs: number, now: number) {
     const known = this.trials.get(accountId);

@@ -26,6 +26,8 @@ export interface JourneyConfig {
   labsServiceKey?: string;
   keyLookupUrl?: string;
   policyFile?: string;
+  pricingFile?: string;
+  billingEnabled: boolean;
   usageStore: 'memory' | 'file';
   usageFile: string;
   port: number;
@@ -97,6 +99,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): JourneyConfig 
     keyLookupUrl: blank(env.JOURNEY_KEY_LOOKUP_URL),
     agentApiBaseUrl: strip(env.JOURNEY_AGENT_API_BASE_URL),
     policyFile: blank(env.JOURNEY_POLICY_FILE),
+    pricingFile: blank(env.JOURNEY_PRICING_FILE),
+    billingEnabled: env.JOURNEY_BILLING === 'on',
     usageStore: env.JOURNEY_USAGE_STORE === 'file' ? 'file' : 'memory',
     usageFile: blank(env.JOURNEY_USAGE_FILE) ?? '.journey-mcp-usage.json',
     port,

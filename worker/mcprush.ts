@@ -64,7 +64,7 @@ export async function authorizeMcprushRequest(request: Request, env: McprushSecr
 }
 
 /** Server-side Journey identity. No buyer key, company, or user is copied from the request. */
-export function mcprushAccount(journeyApiKey: string): Account {
+export function mcprushAccount(journeyApiKey: string, billingPlan = 'developer', includedCalls?: number): Account {
   return {
     id: 'acct:mcprush',
     tier: 'enterprise',
@@ -72,6 +72,9 @@ export function mcprushAccount(journeyApiKey: string): Account {
     authMethod: 'api_key',
     scopes: ['journey:read'],
     upstreamApiKey: journeyApiKey,
+    billingPlan,
+    billingMode: 'subscription',
+    ...(includedCalls != null ? { includedCalls } : {}),
   };
 }
 

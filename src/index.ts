@@ -13,3 +13,8 @@ export * from './auth/oauth.js';
 export * from './auth/api-key.js';
 export * from './auth/end-user.js';
 export * from './telemetry/usage-events.js';
+export * from './billing/pricing.js';
+export * from './billing/plans.js';
+export * from './billing/store.js';
+export * from './billing/meter.js';
+export * from './billing/http.js';

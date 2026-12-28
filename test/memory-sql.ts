@@ -4,6 +4,13 @@ export function createMemorySql() {
   const hits: { ts: number }[] = [];
   const calls: { id: number; n: number }[] = [];
   const trial: { id: number; started: number }[] = [];
+  let billing: Record<string, unknown> | undefined;
+  const credits = new Set<string>();
+  const holds = new Map<string, { kind: string; amount: number; tool: string; created_at: number; month_key?: string }>();
+
+  function billingSelect() {
+    return billing ? [{ ...billing }] : [];
+  }
 
   function exec(query: string, ...params: unknown[]): Record<string, unknown>[] {
     const q = query.replace(/\s+/g, ' ').trim();
@@ -45,6 +52,11 @@ export function createMemorySql() {
       else calls.push({ id: 1, n: 1 });
       return [];
     }
+    if (q.startsWith('UPDATE calls SET n = MAX(0, n - 1)')) {
+      const row = calls.find((call) => call.id === 1);
+      if (row) row.n = Math.max(0, row.n - 1);
+      return [];
+    }
     if (q.startsWith('SELECT started FROM trial')) {
       const row = trial.find((item) => item.id === 1);
       return row ? [{ started: row.started }] : [];
@@ -56,6 +68,122 @@ export function createMemorySql() {
     if (q.startsWith('UPDATE trial')) {
       const row = trial.find((item) => item.id === 1);
       if (row) row.started = Number(params[0]);
+      return [];
+    }
+    if (q.startsWith('SELECT mode FROM billing') || q.startsWith('SELECT plan FROM billing') || q.startsWith('SELECT mode, plan FROM billing') || q.startsWith('SELECT mode, plan, balance_cents')) {
+      return billingSelect();
+    }
+    if (q.startsWith('INSERT INTO billing ')) {
+      if (!billing) {
+        billing = {
+          id: 1,
+          mode: params[0],
+          plan: params[1],
+          balance_cents: 0,
+          reserved_cents: 0,
+          month_key: params[2],
+          month_calls: 0,
+          reserved_calls: 0,
+          auto_replenish: 0,
+          replenish_threshold_cents: 0,
+          replenish_amount_cents: 0,
+          replenish_needed: 0,
+        };
+      }
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET reserved_calls = reserved_calls + 1')) {
+      if (billing) billing.reserved_calls = Number(billing.reserved_calls ?? 0) + 1;
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET reserved_cents = reserved_cents +')) {
+      if (billing) billing.reserved_cents = Number(billing.reserved_cents ?? 0) + Number(params[0]);
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET reserved_calls = MAX(0, reserved_calls - 1), month_calls = month_calls + 1')) {
+      if (billing) {
+        billing.reserved_calls = Math.max(0, Number(billing.reserved_calls ?? 0) - 1);
+        billing.month_calls = Number(billing.month_calls ?? 0) + 1;
+      }
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET reserved_cents = MAX(0, reserved_cents - ?), balance_cents = MAX(0, balance_cents - ?)')) {
+      if (billing) {
+        billing.reserved_cents = Math.max(0, Number(billing.reserved_cents ?? 0) - Number(params[0]));
+        billing.balance_cents = Math.max(0, Number(billing.balance_cents ?? 0) - Number(params[1]));
+      }
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET reserved_calls = MAX(0, reserved_calls - 1)')) {
+      if (billing) billing.reserved_calls = Math.max(0, Number(billing.reserved_calls ?? 0) - 1);
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET reserved_cents = MAX(0, reserved_cents - ?)')) {
+      if (billing) billing.reserved_cents = Math.max(0, Number(billing.reserved_cents ?? 0) - Number(params[0]));
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET replenish_needed = 1')) {
+      if (billing) billing.replenish_needed = 1;
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET replenish_needed = 0')) {
+      if (billing) billing.replenish_needed = 0;
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET balance_cents = balance_cents +')) {
+      if (billing) billing.balance_cents = Number(billing.balance_cents ?? 0) + Number(params[0]);
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET mode = ?, plan = ?, month_key = ?, month_calls = 0, reserved_calls = ?')) {
+      if (billing) {
+        billing.mode = params[0];
+        billing.plan = params[1];
+        billing.month_key = params[2];
+        billing.month_calls = 0;
+        billing.reserved_calls = Number(params[3] ?? 0);
+      }
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET mode = ?, plan = ? WHERE')) {
+      if (billing) {
+        billing.mode = params[0];
+        billing.plan = params[1];
+      }
+      return [];
+    }
+    if (q.startsWith('UPDATE billing SET auto_replenish')) {
+      if (billing) {
+        billing.auto_replenish = params[0];
+        billing.replenish_threshold_cents = params[1];
+        billing.replenish_amount_cents = params[2];
+        billing.replenish_needed = params[3];
+      }
+      return [];
+    }
+    if (q.startsWith('SELECT kind, amount FROM billing_holds') || q.startsWith('SELECT kind, amount, month_key FROM billing_holds')) {
+      const hold = holds.get(String(params[0]));
+      return hold ? [{ kind: hold.kind, amount: hold.amount, month_key: hold.month_key }] : [];
+    }
+    if (q.startsWith('SELECT hold_id, kind, amount, created_at, month_key FROM billing_holds')) {
+      return [...holds.entries()].map(([hold_id, hold]) => ({ hold_id, ...hold }));
+    }
+    if (q.startsWith('SELECT hold_id FROM billing_holds WHERE kind')) {
+      return [...holds.entries()].filter(([, hold]) => hold.kind === params[0]).map(([hold_id]) => ({ hold_id }));
+    }
+    if (q.startsWith('INSERT INTO billing_holds')) {
+      holds.set(String(params[0]), { kind: String(params[1]), amount: Number(params[2]), tool: String(params[3]), created_at: Number(params[4]), month_key: params[5] ? String(params[5]) : undefined });
+      return [];
+    }
+    if (q.startsWith('ALTER TABLE billing_holds')) return [];
+    if (q.startsWith('DELETE FROM billing_holds')) {
+      holds.delete(String(params[0]));
+      return [];
+    }
+    if (q.startsWith('SELECT credit_id FROM billing_credits')) {
+      return credits.has(String(params[0])) ? [{ credit_id: params[0] }] : [];
+    }
+    if (q.startsWith('INSERT INTO billing_credits')) {
+      credits.add(String(params[0]));
       return [];
     }
     throw new Error(`Unexpected SQL: ${q}`);

@@ -108,7 +108,7 @@ async function main() {
   if (!rt.cfg.apiKey) {
     rt.log.warn('JOURNEY_API_KEY is not set. Ingredient tools need a developer API key from https://dev.journeyfoods.io. Price tools use JOURNEY_PRICE_API_KEY.');
   }
-  const server = createMcpServer({ account, data: rt.data, enforcer: rt.enforcer, log: rt.log, usage: rt.usage, transport: 'stdio' });
+  const server = createMcpServer({ account, data: rt.data, enforcer: rt.enforcer, log: rt.log, usage: rt.usage, transport: 'stdio', billing: rt.billing });
   await server.connect(new StdioServerTransport());
   rt.log.info('journey mcp running on stdio', { account: account.id });
 }

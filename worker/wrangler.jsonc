@@ -25,6 +25,10 @@
   // returns the trimmed token as text/plain. When unset, that route returns 404.
   // Set it with `wrangler secret put OPENAI_APPS_CHALLENGE_TOKEN` or as a Wrangler var.
   // Do not put the issued value in this file.
+  // Billing secrets are Worker secrets, not values in this file:
+  //   BILLING_CREDIT_SECRET     POST /billing/top-up from the developer portal
+  //   STRIPE_WEBHOOK_SECRET     POST /billing/stripe/webhook
+  // Optional vars: JOURNEY_PRICING_FILE, MCPRUSH_BILLING_PLAN, MCPRUSH_INCLUDED_CALLS.
   // Existing secrets_store_secrets below must stay; a deploy from this file keeps them.
   "name": "journey-mcp",
   "main": "index.ts",
